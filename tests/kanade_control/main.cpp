@@ -106,6 +106,10 @@ void testNormalizeOriginRejectsEverythingElse()
         "https://kanade.example.test#frag",                  // fragment
         "https://kanade.example.test#",                      // empty fragment delimiter
         "https://kanade.example.test:0",                     // disallowed port
+        "https://kanade.example.test:",                      // empty port is not default port
+        "https://%6banade.example.test",                     // encoded authority
+        "https://127.1",                                     // abbreviated IPv4
+        "https://2130706433",                                // integer IPv4
         "https://[::1]",                                    // unsupported by installation identity
         "https://kanade.example.test:notaport",              // bad port
         "https://kanade example.test",                       // space in host

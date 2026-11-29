@@ -1,5 +1,6 @@
 #include "kanadeapi.h"
 
+#include <QHostAddress>
 #include <QJsonDocument>
 #include <QNetworkAccessManager>
 #include <QNetworkProxy>
@@ -67,7 +68,8 @@ KanadeApi::~KanadeApi()
 bool KanadeApi::normalizeOrigin(const QString& serviceUrl, QUrl& originOut)
 {
     // Strict mode: malformed input parses to an invalid URL.
-    const QUrl url(serviceUrl.trimmed(), QUrl::StrictMode);
+    const QString input = serviceUrl.trimmed();
+    const QUrl url(input, QUrl::StrictMode);
     if (!url.isValid() || url.isRelative())
         return false;
     if (url.scheme().compare(QStringLiteral("https"), Qt::CaseInsensitive) != 0)
@@ -84,6 +86,18 @@ bool KanadeApi::normalizeOrigin(const QString& serviceUrl, QUrl& originOut)
     if (url.hasFragment() || url.hasQuery() || url.host().contains(QLatin1Char(':')))
         return false;
     if (!url.path().isEmpty() && url.path() != QLatin1String("/"))
+        return false;
+
+    // QUrl can normalize an empty port or a legacy numeric IPv4 spelling
+    // before we see its components. Do not send a password to an address
+    // interpreted differently by another Kanade client.
+    const QString authority = input.mid(input.indexOf(QLatin1String("://")) + 3)
+                                  .section(QLatin1Char('/'), 0, 0);
+    if (authority.endsWith(QLatin1Char(':')) || authority.contains(QLatin1Char('%')))
+        return false;
+    QHostAddress address;
+    if (address.setAddress(url.host()) &&
+        address.toString() != authority.section(QLatin1Char(':'), 0, 0))
         return false;
 
     QUrl origin;
