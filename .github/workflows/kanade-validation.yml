@@ -1,9 +1,11 @@
-name: Kanade client validation (Windows x64)
+name: Moonlight 客户端 · Windows x64 便携包
+run-name: Moonlight 客户端 · Windows x64 便携包 · ${{ github.ref_name }}
 
 on:
   workflow_dispatch:
   push:
-    branches: [rem-2-validation]
+    branches: [master]
+    paths-ignore: ['docs/**', '**/*.md']
 
 permissions:
   contents: read

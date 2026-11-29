@@ -1,5 +1,6 @@
 ---
-name: Build - Linux AppImage
+name: Moonlight 客户端 · Linux AppImage 构建组件
+run-name: Moonlight 客户端 · Linux AppImage 构建组件 · ${{ github.ref_name }}
 permissions:
   contents: read
 

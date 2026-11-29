@@ -15,7 +15,7 @@
 
 本仓库基于 [Moonlight V+ for PC](https://github.com/qiin2333/moonlight-qt)，后者源自 [Moonlight Qt](https://github.com/moonlight-stream/moonlight-qt)。要试用下文的「在线设备」，请用**本仓库的 Windows x64 验证构建**，不要把上游 Releases 当作 Kanade 下载页。
 
-1. 登录 GitHub，打开 [Windows x64 验证构建记录](https://github.com/LeiSureLyYrsc/moonlight-vpluspc-kanade/actions/workflows/kanade-validation.yml?query=branch%3Arem-2-validation)，选择 [rem-2-validation 分支](https://github.com/LeiSureLyYrsc/moonlight-vpluspc-kanade/tree/rem-2-validation) 上成功完成的一次构建。
+1. 登录 GitHub，打开 [Moonlight 客户端 · Windows x64 便携包](https://github.com/LeiSureLyYrsc/moonlight-vpluspc-kanade/actions/workflows/kanade-validation.yml?query=branch%3Amaster)，选择 `master` 上成功完成的一次构建。只改说明文档不生成新包，选最近一次成功的代码构建即可；其他平台见[构建入口说明](.github/workflows/README.md)。
 2. 在该次构建的 **Artifacts** 下下载名称以 `moonlight-vplus-kanade-windows-x64-` 开头的文件。若文件已过期，请找仍有可下载文件的成功记录。
 3. 解压下载文件，再把里面的 `Moonlight-VPlus-Portable-x64-*.zip` 解压到一个新文件夹，运行 `Moonlight.exe`。这是未签名的测试便携版，不要覆盖日常使用的客户端。
 

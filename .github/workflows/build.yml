@@ -1,8 +1,10 @@
-name: Build Moonlight V+ for PC
+name: Moonlight 客户端 · 全平台构建与发布
+run-name: Moonlight 客户端 · ${{ github.event_name == 'push' && '代码检查' || '全平台验证' }} · ${{ github.head_ref || github.ref_name }}
 
 on:
   push:
-    branches: [ master, main ]
+    branches: [master]
+    paths-ignore: ['docs/**', '**/*.md']
   pull_request:
     branches: [ master, main ]
   release:
@@ -27,6 +29,8 @@ env:
 
 jobs:
   qml-lint:
+    needs: version-tests
+    if: needs.version-tests.outputs.native == 'true'
     # QML 的类型解析失败是运行期致命的，但 qmlcachegen 编得过、四平台构建全绿，
     # 所以必须单独拦一道（见 scripts/qmllint-check.sh 里的说明）。
     # 只装 Qt、不构建，和四个 build 并行跑。
@@ -56,6 +60,8 @@ jobs:
       run: scripts/qmllint-check.sh
 
   version-tests:
+    outputs:
+      native: ${{ steps.scope.outputs.native }}
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -68,6 +74,28 @@ jobs:
 
     - name: Test version derivation
       run: python3 -m unittest discover -s tests/derive_version -p 'test_*.py'
+
+    - name: Check CI contracts
+      run: |
+        python3 -m pip install PyYAML==6.0.3
+        python3 -m unittest discover -s tests/ci
+
+    - name: Select native checks
+      id: scope
+      env:
+        BASE_SHA: ${{ github.event.pull_request.base.sha }}
+      run: |
+        native=true
+        if [[ $GITHUB_EVENT_NAME == push ]]; then
+          native=false
+        elif [[ $GITHUB_EVENT_NAME == pull_request ]]; then
+          # The checked-out merge commit contains the PR result relative to its base.
+          # If fetching or comparing fails, retain full coverage.
+          if git fetch --depth=1 origin "$BASE_SHA" && git diff --quiet --no-renames "$BASE_SHA" HEAD -- . ':(exclude)docs/**' ':(exclude,glob)**/*.md'; then
+            native=false
+          fi
+        fi
+        echo "native=$native" >> "$GITHUB_OUTPUT"
 
     - name: Check pull renderers report received video
       run: python3 -m unittest discover -s tests/reconnect_video_callbacks -p 'test_*.py'
@@ -133,6 +161,8 @@ jobs:
 
 
   build-windows:
+    needs: version-tests
+    if: needs.version-tests.outputs.native == 'true'
     runs-on: windows-2022
     steps:
     - name: Checkout code
@@ -368,6 +398,8 @@ jobs:
         path: build/installer-Release/MoonlightSetup-*.exe
 
   build-macos:
+    needs: version-tests
+    if: needs.version-tests.outputs.native == 'true'
     runs-on: macos-15
 
     steps:
@@ -449,6 +481,8 @@ jobs:
         if-no-files-found: error
 
   build-linux:
+    needs: version-tests
+    if: needs.version-tests.outputs.native == 'true'
     # x86_64 用标准 runner，aarch64 用 GitHub 的免费 ARM runner（公共仓库可用）。
     #
     # 两边的基线故意不一样：x86_64 留在 22.04 把 AppImage 的 glibc 下限压到 2.35，
@@ -810,6 +844,8 @@ jobs:
 
 
   build-steamlink:
+    needs: version-tests
+    if: needs.version-tests.outputs.native == 'true'
     runs-on: ubuntu-22.04
 
     steps:
@@ -884,7 +920,7 @@ jobs:
       uses: actions/download-artifact@v4
 
     - name: Upload release assets
-      uses: softprops/action-gh-release@v1
+      uses: softprops/action-gh-release@v2
       with:
         tag_name: ${{ github.event.release.tag_name || github.ref_name }}
         files: |

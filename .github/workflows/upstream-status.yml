@@ -1,4 +1,5 @@
-name: Upstream sync status
+name: Moonlight 客户端 · 上游同步报告
+run-name: Moonlight 客户端 · 上游同步报告 · ${{ github.ref_name }}
 
 # 每周一自动跑 scripts/upstream-status.sh,把「上游有、我们还没处理」的提交
 # 报到一张 tracking issue 上,让同步积压可见 —— 防止再出现 2026-07 之后

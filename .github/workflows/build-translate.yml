@@ -1,8 +1,13 @@
-name: Build Translate Resources
+name: Moonlight 客户端 · 翻译资源
+run-name: Moonlight 客户端 · 翻译资源 · ${{ github.ref_name }}
 
 on:
   push:
     branches: [master]
+    paths:
+      - 'app/languages/*.ts'
+      - 'scripts/update_translate.sh'
+      - '.github/workflows/build-translate.yml'
   workflow_dispatch:
 
 jobs:

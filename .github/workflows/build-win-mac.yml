@@ -1,5 +1,6 @@
 ---
-name: Build - Windows and macOS
+name: Moonlight 客户端 · Windows 与 macOS 开发构建
+run-name: Moonlight 客户端 · Windows 与 macOS 开发构建 · ${{ github.ref_name }}
 permissions:
   contents: read
 
@@ -56,6 +57,7 @@ jobs:
         uses: jurplel/install-qt-action@v4
         with:
           cache: true
+          dir: ${{ github.workspace }}
           set-env: ${{ runner.os != 'Windows' }}
           add-tools-to-path: ${{ runner.os != 'Windows' }}
           tools: ${{ runner.os == 'Windows' && 'tools_qtcreator_gui' || '' }}
@@ -68,6 +70,7 @@ jobs:
         uses: jurplel/install-qt-action@v4
         with:
           cache: true
+          dir: ${{ github.workspace }}
           set-env: false
           add-tools-to-path: false
           arch: win64_msvc2022_arm64_cross_compiled
@@ -81,7 +84,7 @@ jobs:
           set "PATH=%QT_PATH%;%PATH%"
           scripts\build-arch.bat Release x64
         env:
-          QT_PATH: ${{ runner.workspace }}\Qt\${{ matrix.qt_version }}\msvc2022_64\bin
+          QT_PATH: ${{ github.workspace }}\Qt\${{ matrix.qt_version }}\msvc2022_64\bin
 
       - name: Build ARM64 binaries (Windows)
         if: runner.os == 'Windows'
@@ -90,7 +93,7 @@ jobs:
           set "PATH=%QT_PATH%;%PATH%"
           scripts\build-arch.bat Release arm64
         env:
-          QT_PATH: ${{ runner.workspace }}\Qt\${{ matrix.qt_version }}\msvc2022_arm64\bin
+          QT_PATH: ${{ github.workspace }}\Qt\${{ matrix.qt_version }}\msvc2022_arm64\bin
 
       - name: Build Package
         shell: pwsh

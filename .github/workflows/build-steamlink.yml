@@ -1,5 +1,6 @@
 ---
-name: Build - Steam Link
+name: Moonlight 客户端 · Steam Link 开发构建
+run-name: Moonlight 客户端 · Steam Link 开发构建 · ${{ github.ref_name }}
 permissions:
   contents: read
 
