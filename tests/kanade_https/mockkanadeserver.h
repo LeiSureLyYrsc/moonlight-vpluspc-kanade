@@ -91,6 +91,14 @@ public:
     // Completes a pending "confirm" pair out of band, so the next poll sees the
     // host decision without waiting for the model's poll counter.
     void approvePendingPair();
+    void approveDeviceGrant() { m_deviceGrantApproved = true; }
+    void denyDeviceGrant() { m_deviceGrantDenied = true; }
+    void revokeInstallation() { m_installationRevoked = true; }
+    void htmlNotFoundOnNextDeviceChallenge() { m_htmlNotFound = true; }
+    void disconnectRequestsTo(const QString& path) { m_disconnectPath = path; }
+    void rejectDraftAt(const QString& path, int status, const QString& code) {
+        m_rejectDraftPath = path; m_rejectDraftStatus = status; m_rejectDraftCode = code;
+    }
 
 protected:
     void incomingConnection(qintptr descriptor) override;
@@ -101,6 +109,7 @@ private:
         int status = 200;
         QJsonObject json;
         bool hasJsonBody = true;
+        QByteArray htmlBody;
         QList<QPair<QByteArray, QByteArray>> extraHeaders;
     };
 
@@ -160,6 +169,15 @@ private:
     QString m_userId;
     QString m_installationId;
     QByteArray m_publicKey;
+    QByteArray m_deviceGrantPublicKey;
+    bool m_deviceGrantApproved = false;
+    bool m_deviceGrantDenied = false;
+    bool m_installationRevoked = false;
+    bool m_htmlNotFound = false;
+    QString m_disconnectPath;
+    QString m_rejectDraftPath;
+    int m_rejectDraftStatus = 0;
+    QString m_rejectDraftCode;
     QStringList m_enrolledKeys;
 
     QHash<QString, PairState> m_pairs;

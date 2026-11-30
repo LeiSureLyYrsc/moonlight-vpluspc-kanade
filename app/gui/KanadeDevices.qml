@@ -89,7 +89,7 @@ FocusScope {
     // 「登录请求在飞」：未登录 + 控制器忙。
     // 其余操作（刷新、添加、移除）都要求已登录，所以这个组合只会是登录，
     // 不会在退出收尾或别处冒出一颗真的能按的「取消登录」。
-    readonly property bool loginInFlight: KanadeController.busy && !page.authenticated
+    readonly property bool loginInFlight: KanadeController.authorizing
 
     // 添加方式："password" = 设备码 + 添加密码，"confirm" = 请主机批准（需要设备码）
     property string addMethod: "password"
@@ -119,6 +119,27 @@ FocusScope {
             return qsTr("The service could not be reached. Check the address and your connection.")
         case "tls_error":
             return qsTr("The service's security certificate could not be verified.")
+        case "grant_not_found":
+        case "grant_expired":
+            return qsTr("This sign-in code is no longer valid. Start sign-in again.")
+        case "grant_denied":
+            return qsTr("Authorization was denied in Kanade.")
+        case "proof_invalid":
+            return qsTr("The service could not verify this device's authorization proof.")
+        case "installation_key_in_use":
+            return qsTr("This device key was already registered. Moonlight discarded the local key. Check the Kanade portal before starting sign-in again.")
+        case "browser_open_failed":
+            return qsTr("Could not open your browser. Try opening the authorization page again.")
+        case "installation_unavailable":
+            return qsTr("Kanade no longer accepts this installation. Moonlight is signed out. Start sign-in again to authorize this device.")
+        case "installation_revoked":
+            return qsTr("This installation was revoked in Kanade. Moonlight is signed out.")
+        case "installation_removed":
+            return qsTr("Signed out and removed this installation from Kanade.")
+        case "installation_forgotten_local":
+            return qsTr("This PC forgot the installation. It was not revoked in Kanade.")
+        case "logout_unconfirmed":
+            return qsTr("Kanade did not confirm sign-out. Try again, or forget the local identity without revoking it.")
         case "unauthorized":
         case "session_expired":
             return qsTr("Your session has expired. Sign in again.")
@@ -590,9 +611,7 @@ FocusScope {
         }
 
         var url = urlField.text.trim()
-        var user = loginField.text
-        var secret = passwordField.text
-        if (url === "" || user === "" || secret === "") {
+        if (url === "") {
             return
         }
         if (!/^https?:\/\/.+/i.test(url)) {
@@ -606,33 +625,14 @@ FocusScope {
             httpConsentDialog.open()
             return
         }
-        sendLogin(url, user, secret, "")
+        KanadeController.startBrowserLogin(url, "")
     }
 
-    function sendLogin(url, user, secret, confirmedOrigin) {
-
-        // 换服务地址：先明确退出当前 origin，再登录新地址。
-        // 不带着旧 origin 的会话去撞新服务。
-        if (KanadeController.authenticated && KanadeController.origin !== "" &&
-                KanadeController.origin !== url) {
-            KanadeController.logout()
-        }
-
-        // 密码只作为参数交给控制器，提交后立刻从输入框清掉 ——
-        // 无论成功失败，界面上都不留残留。
-        passwordField.text = ""
-        if (confirmedOrigin !== "") {
-            KanadeController.loginWithHttpConsent(url, user, secret, confirmedOrigin)
-        } else {
-            KanadeController.login(url, user, secret)
-        }
-    }
 
     // 登录还没回来时的退路：退出既取消这次登录，也清掉内存凭据和密码框。
     // 控制器把迟到回调按代际丢弃，所以这里不需要额外的「取消」标记。
     function cancelLogin() {
-        passwordField.text = ""
-        KanadeController.logout()
+        KanadeController.cancelBrowserLogin()
     }
 
     function submitAddDevice() {
@@ -656,7 +656,6 @@ FocusScope {
     }
 
     function clearSecrets() {
-        passwordField.text = ""
         addPasswordField.text = ""
         codeField.text = ""
     }
@@ -1032,56 +1031,15 @@ FocusScope {
                         }
                     }
 
-                    Column {
+                    Text {
                         width: parent.width
-                        spacing: Theme.spaceXs
-
-                        MicroLabel {
-                            text: qsTr("Login")
-                        }
-
-                        HardTextField {
-                            id: loginField
-                            width: Math.min(parent.width, 420)
-                            placeholderText: qsTr("Account name")
-                            enabled: !KanadeController.busy
-                            Accessible.name: qsTr("Account name")
-
-                            Keys.onReturnPressed: page.submitLogin()
-                            Keys.onEnterPressed: page.submitLogin()
-                        }
-                    }
-
-                    Column {
-                        width: parent.width
-                        spacing: Theme.spaceXs
-
-                        MicroLabel {
-                            text: qsTr("Password")
-                        }
-
-                        SecretField {
-                            id: passwordField
-                            width: Math.min(parent.width, 420)
-                            placeholderText: qsTr("Password")
-                            enabled: !KanadeController.busy
-                            Accessible.name: qsTr("Password")
-
-                            Keys.onReturnPressed: page.submitLogin()
-                            Keys.onEnterPressed: page.submitLogin()
-                        }
-
-                        // 手柄用户在这里只能接物理键盘：本页密码框不挂屏幕键盘
-                        // （那个键盘会把内容抄进不掩码的缓冲框）。所以不再提示
-                        // 「按 X 打开屏幕键盘」——在密码框上它根本打不开。
-                        Text {
-                            width: parent.width
-                            text: qsTr("Use a physical keyboard for passwords and device codes.")
-                            color: Theme.textFaint
-                            font.family: Theme.fontSans
-                            font.pointSize: Theme.fontBody
-                            wrapMode: Text.Wrap
-                        }
+                        visible: KanadeController.authorizationCode !== ""
+                        textFormat: Text.PlainText
+                        text: qsTr("Confirm this code in your browser: %1").arg(KanadeController.authorizationCode)
+                        color: Theme.text
+                        font.family: Theme.fontSans
+                        font.pointSize: Theme.fontBody
+                        wrapMode: Text.Wrap
                     }
 
                     HardProgress {
@@ -1095,17 +1053,33 @@ FocusScope {
                         spacing: Theme.spaceSm
 
                         HardButton {
-                            text: qsTr("Sign in")
+                            text: qsTr("Start sign-in")
                             primary: true
-                            enabled: !KanadeController.busy &&
-                                     urlField.text.trim() !== "" &&
-                                     loginField.text !== "" &&
-                                     passwordField.text !== ""
+                            visible: !page.loginInFlight
+                            enabled: !KanadeController.busy && urlField.text.trim() !== ""
 
                             Keys.onReturnPressed: clicked()
                             Keys.onEnterPressed: clicked()
 
                             onClicked: page.submitLogin()
+                        }
+
+                        HardButton {
+                            text: qsTr("Open authorization page in browser")
+                            primary: true
+                            visible: KanadeController.authorizationCode !== ""
+                            onClicked: KanadeController.openAuthorizationPage()
+                            Keys.onReturnPressed: clicked()
+                            Keys.onEnterPressed: clicked()
+                        }
+
+                        HardButton {
+                            text: qsTr("Forget local identity")
+                            visible: !page.loginInFlight && KanadeController.origin !== ""
+                            enabled: !KanadeController.busy
+                            onClicked: forgetInstallationDialog.open()
+                            Keys.onReturnPressed: clicked()
+                            Keys.onEnterPressed: clicked()
                         }
 
                         // 登录请求在飞时给一条明确的退路：退出即取消，
@@ -1153,6 +1127,7 @@ FocusScope {
                         HardButton {
                             id: signOutButton
                             text: qsTr("Sign out")
+                            enabled: !KanadeController.busy
 
                             onClicked: {
                                 // 记住地址方便下次登录；密码永远不留。
@@ -1169,7 +1144,7 @@ FocusScope {
                         }
 
                         HardButton {
-                            text: qsTr("Forget this installation")
+                            text: qsTr("Forget local identity")
                             enabled: !KanadeController.busy
                             onClicked: forgetInstallationDialog.open()
 
@@ -1180,7 +1155,7 @@ FocusScope {
 
                     Text {
                         width: parent.width
-                        text: qsTr("Signing out ends the session on this PC immediately, cancels work in progress, and keeps no password. It does not remove authorizations or Sunshine pairing on hosts.")
+                        text: qsTr("Signing out revokes this Moonlight installation in Kanade. It does not remove Sunshine PIN pairing. If Kanade is offline, you can forget the local identity without revoking it.")
                         color: Theme.textFaint
                         font.family: Theme.fontSans
                         font.pointSize: Theme.fontBody
@@ -2028,15 +2003,14 @@ FocusScope {
         property string endpoint: ""
         standardButtons: Dialog.Ok | Dialog.Cancel
         textFormat: Text.PlainText
-        text: qsTr("Sign in over unencrypted HTTP?\n\n%1\n\nSomeone on the network could intercept your password and session token. Use HTTPS if possible.").arg(endpoint)
+        text: qsTr("Sign in over unencrypted HTTP?\n\n%1\n\nSomeone on the network could intercept your authorization or session token. Use HTTPS if possible.").arg(endpoint)
         onAccepted: {
-            if (!KanadeController.busy && endpoint !== "" && urlField.text.trim() === endpoint && loginField.text !== "" && passwordField.text !== "") {
-                page.sendLogin(endpoint, loginField.text, passwordField.text, endpoint)
+            if (!KanadeController.busy && endpoint !== "" && urlField.text.trim() === endpoint) {
+                KanadeController.startBrowserLogin(endpoint, endpoint)
             }
         }
         onClosed: {
             endpoint = ""
-            passwordField.text = ""
         }
     }
 

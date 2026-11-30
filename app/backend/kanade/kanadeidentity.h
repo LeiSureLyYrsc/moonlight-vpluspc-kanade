@@ -69,12 +69,15 @@ struct InstallationIdentity {
     QByteArray publicKey;
     QString installationId;
     int keyVersion = 1;
+    QString authorizedUserId; // DPAPI-sealed owner of an origin-scoped browser identity
 };
 
 // Generates a fresh Ed25519 identity (installationId empty, keyVersion 1).
 // On RNG/OpenSSL failure every field is empty; callers MUST treat an empty
 // privateKey as failure and must not persist or use the result.
 InstallationIdentity generateIdentity();
+
+QByteArray signDeviceGrant(const InstallationIdentity& identity, const QString& deviceCode);
 
 // Signs an enrollment challenge (POST /installations/challenge response).
 //

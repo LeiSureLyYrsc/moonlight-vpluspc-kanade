@@ -1,5 +1,4 @@
-QT += core network testlib concurrent
-QT -= gui
+QT += core gui network testlib concurrent
 CONFIG += console c++17
 CONFIG -= app_bundle
 

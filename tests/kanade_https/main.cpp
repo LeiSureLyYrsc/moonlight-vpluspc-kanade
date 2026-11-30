@@ -47,6 +47,7 @@
 #include <QByteArray>
 #include <QCoreApplication>
 #include <QDir>
+#include <QDesktopServices>
 #include <QElapsedTimer>
 #include <QEventLoop>
 #include <QJsonObject>
@@ -219,12 +220,21 @@ private slots:
     void controllerRunsFullDeviceSessionAndPasswordPairing();
     void controllerReusesPersistedIdentityAndConfirmsPairing();
     void controllerDropsLateLoginReplyAfterLogout();
-
+    void controllerBrowserGrantAndRevocation_data();
+    void controllerBrowserGrantAndRevocation();
+    void controllerBrowserCancellationAndDenial();
+    void controllerBrowserResumeDiscardsOnlyStructuredNotFound();
+    void controllerBrowserRefreshFailureKeepsIdentity();
+    void controllerBrowserStagedIdentityRejection_data();
+    void controllerBrowserStagedIdentityRejection();
+    void controllerBrowserOfflineForgetDoesNotRevoke();
 private:
+    Q_INVOKABLE void recordAuthorizationUrl(const QUrl& url) { m_authorizationUrl = url; }
     // The approved scratch root from KANADE_DPAPI_TEST_ROOT.  Empty means the
     // runner is misconfigured and every controller case fails (never skips).
     QString m_approvedRoot;
     TestPki::Material m_pki;
+    QUrl m_authorizationUrl;
 };
 
 void KanadeHttpsTest::initTestCase()
@@ -747,20 +757,21 @@ void KanadeHttpsTest::controllerRequiresExactHttpConsent()
     KanadeController controller(root.path());
     QVERIFY(controller.supported());
     const QString origin = server.origin().toString();
-    controller.login(origin, kAccountLogin, kPassword);
+    controller.startBrowserLogin(origin, QString());
     QCOMPARE(controller.errorCode(), QStringLiteral("insecure_origin"));
-    controller.loginWithHttpConsent(origin, kAccountLogin, kPassword, other.origin().toString());
+    controller.startBrowserLogin(origin, other.origin().toString());
     QCOMPARE(controller.errorCode(), QStringLiteral("insecure_origin"));
     QVERIFY(!controller.busy());
     QCoreApplication::processEvents();
     QCOMPARE(server.requestCount(), 0);
     QCOMPARE(other.requestCount(), 0);
     QVERIFY(!QDir(root.path()).exists());
-    controller.loginWithHttpConsent(origin, kAccountLogin, kPassword, origin);
+    server.approveDeviceGrant();
+    controller.startBrowserLogin(origin, origin);
     QVERIFY(waitUntil([&]() { return !controller.busy(); }, 30000));
     QVERIFY(controller.authenticated());
-    QCOMPARE(server.requestCountFor(QByteArrayLiteral("POST"), QStringLiteral("/v1/auth/login")), 1);
-    QCOMPARE(server.enrollmentsCreated(), 1);
+    QCOMPARE(server.requestCountFor(QByteArrayLiteral("POST"), QStringLiteral("/v1/device-grants")), 1);
+    QCOMPARE(server.requestCountFor(QByteArrayLiteral("POST"), QStringLiteral("/v1/auth/login")), 0);
     QCOMPARE(other.requestCount(), 0);
 }
 
@@ -840,20 +851,12 @@ void KanadeHttpsTest::controllerRunsFullDeviceSessionAndPasswordPairing()
     QCOMPARE(controller.errorCode(), QString());
     QCOMPARE(server.grantCount(), 0);
 
-    // Sign-out is local-first and still sends exactly one best-effort logout that
-    // carries a bearer credential captured before the local clear.
-    const int logoutBefore =
-        server.requestCountFor(QByteArrayLiteral("POST"), QStringLiteral("/v1/auth/logout"));
+    // Sign-out is confirmed by a device-principal self-removal.
     controller.logout();
+    QVERIFY(waitUntil([&]() { return !controller.busy(); }, 10000));
     QVERIFY(!controller.authenticated());
     QVERIFY(controller.devices().isEmpty());
-    QVERIFY(waitUntil(
-        [&]() {
-            return server.requestCountFor(QByteArrayLiteral("POST"),
-                                          QStringLiteral("/v1/auth/logout"))
-                == logoutBefore + 1;
-        },
-        10000));
+    QCOMPARE(server.requestCountFor(QByteArrayLiteral("DELETE"), QStringLiteral("/v1/installations/self")), 1);
     QVERIFY(server.lastAuthorization().startsWith("Bearer kat_"));
 }
 
@@ -911,8 +914,10 @@ void KanadeHttpsTest::controllerReusesPersistedIdentityAndConfirmsPairing()
     QCOMPARE(server.grantCount(), 1);
 
     second.logout();
+    QVERIFY(waitUntil([&]() { return !second.busy(); }, 10000));
     QVERIFY(!second.authenticated());
-    first.logout();
+    first.refreshDevices();
+    QVERIFY(waitUntil([&]() { return !first.busy(); }, 10000));
     QVERIFY(!first.authenticated());
 }
 
@@ -939,6 +944,207 @@ void KanadeHttpsTest::controllerDropsLateLoginReplyAfterLogout()
     QVERIFY(controller.errorCode().isEmpty());
     QVERIFY(controller.devices().isEmpty());
     QCOMPARE(server.requestCountFor(QByteArrayLiteral("GET"), QStringLiteral("/v1/auth/me")), 0);
+}
+
+void KanadeHttpsTest::controllerBrowserGrantAndRevocation_data()
+{
+    QTest::addColumn<bool>("remote");
+    QTest::newRow("portal-revocation") << true;
+    QTest::newRow("active-device-logout") << false;
+}
+
+void KanadeHttpsTest::controllerBrowserGrantAndRevocation()
+{
+    QFETCH(bool, remote);
+    MockKanadeServer server;
+    QString error;
+    QVERIFY2(server.listenTls(m_pki.trustedServer, &error), qPrintable(error));
+    ScratchRoot root(m_approvedRoot, QStringLiteral("kanade-https-browser"));
+    QVERIFY(root.valid());
+    const QString origin = server.origin().toString();
+    const QString grantPath = QStringLiteral("/v1/device-grants");
+    {
+        KanadeController c(root.path());
+        c.setSslConfigurationForTesting(trustingOnly(m_pki.trustedAuthority));
+        c.startBrowserLogin(origin, QString());
+        QTRY_COMPARE(c.authorizationCode(), QStringLiteral("ABCDEF0123456789"));
+        m_authorizationUrl.clear();
+        QDesktopServices::setUrlHandler(QStringLiteral("https"), this, "recordAuthorizationUrl");
+        c.openAuthorizationPage();
+        QDesktopServices::unsetUrlHandler(QStringLiteral("https"));
+        QCOMPARE(m_authorizationUrl, QUrl(origin + QStringLiteral("/authorize?code=ABCDEF0123456789")));
+        QTRY_COMPARE(server.requestCountFor("POST", grantPath + QStringLiteral("/poll")), 1);
+        QVERIFY(!c.authenticated());
+        server.approveDeviceGrant();
+        QTRY_VERIFY(c.authenticated() && !c.busy());
+        QVERIFY(c.authorizationCode().isEmpty());
+        QCOMPARE(server.requestCountFor("POST", QStringLiteral("/v1/auth/login")), 0);
+    }
+    KanadeController c(root.path());
+    c.setSslConfigurationForTesting(trustingOnly(m_pki.trustedAuthority));
+    c.startBrowserLogin(origin, QString());
+    QTRY_VERIFY(c.authenticated() && !c.busy());
+    QCOMPARE(server.requestCountFor("POST", grantPath), 1);
+    if (remote) {
+        server.revokeInstallation();
+        c.refreshDevices();
+    } else {
+        c.logout();
+    }
+    QTRY_VERIFY(!c.authenticated() && !c.busy());
+    QCOMPARE(c.errorCode(), remote ? QStringLiteral("installation_revoked") : QStringLiteral("installation_removed"));
+    QCOMPARE(server.requestCountFor("DELETE", QStringLiteral("/v1/installations/self")), remote ? 0 : 1);
+    QCOMPARE(server.requestCountFor("POST", grantPath), 1); // never silently re-enroll
+}
+
+void KanadeHttpsTest::controllerBrowserCancellationAndDenial()
+{
+    MockKanadeServer server;
+    QString error;
+    QVERIFY2(server.listenTls(m_pki.trustedServer, &error), qPrintable(error));
+    ScratchRoot root(m_approvedRoot, QStringLiteral("kanade-https-browser-cancel"));
+    QVERIFY(root.valid());
+    KanadeController c(root.path());
+    c.setSslConfigurationForTesting(trustingOnly(m_pki.trustedAuthority));
+    c.startBrowserLogin(server.origin().toString(), QString());
+    QTRY_VERIFY(!c.authorizationCode().isEmpty());
+    c.cancelBrowserLogin();
+    QVERIFY(!c.authorizing() && !c.authenticated() && !c.busy());
+    QVERIFY(c.authorizationCode().isEmpty());
+    server.denyDeviceGrant();
+    c.startBrowserLogin(server.origin().toString(), QString());
+    QTRY_COMPARE(c.errorCode(), QStringLiteral("grant_denied"));
+    QVERIFY(!c.authorizing() && !c.authenticated() && !c.busy());
+}
+
+void KanadeHttpsTest::controllerBrowserResumeDiscardsOnlyStructuredNotFound()
+{
+    MockKanadeServer server;
+    QString error;
+    QVERIFY2(server.listenTls(m_pki.trustedServer, &error), qPrintable(error));
+    ScratchRoot root(m_approvedRoot, QStringLiteral("kanade-https-browser-resume"));
+    QVERIFY(root.valid());
+    const QString origin = server.origin().toString();
+    const QString grantPath = QStringLiteral("/v1/device-grants");
+    server.approveDeviceGrant();
+    {
+        KanadeController c(root.path());
+        c.setSslConfigurationForTesting(trustingOnly(m_pki.trustedAuthority));
+        c.startBrowserLogin(origin, QString());
+        QTRY_VERIFY(c.authenticated() && !c.busy());
+    }
+    server.htmlNotFoundOnNextDeviceChallenge();
+    {
+        KanadeController c(root.path());
+        c.setSslConfigurationForTesting(trustingOnly(m_pki.trustedAuthority));
+        c.startBrowserLogin(origin, QString());
+        QTRY_VERIFY(!c.busy());
+        QCOMPARE(c.errorCode(), QStringLiteral("not_found"));
+        c.startBrowserLogin(origin, QString());
+        QTRY_VERIFY(c.authenticated() && !c.busy()); // previous identity survived HTML 404
+    }
+    server.revokeInstallation();
+    KanadeController c(root.path());
+    c.setSslConfigurationForTesting(trustingOnly(m_pki.trustedAuthority));
+    c.startBrowserLogin(origin, QString());
+    QTRY_VERIFY(!c.busy());
+    QCOMPARE(c.errorCode(), QStringLiteral("installation_unavailable"));
+    QVERIFY(!c.authenticated() && c.authorizationCode().isEmpty());
+    QCOMPARE(server.requestCountFor("POST", grantPath), 1);
+    c.startBrowserLogin(origin, QString());
+    QTRY_VERIFY(c.authenticated() && !c.busy());
+    QCOMPARE(server.requestCountFor("POST", grantPath), 2);
+}
+
+void KanadeHttpsTest::controllerBrowserRefreshFailureKeepsIdentity()
+{
+    MockKanadeServer server;
+    QString error;
+    QVERIFY2(server.listenTls(m_pki.trustedServer, &error), qPrintable(error));
+    ScratchRoot root(m_approvedRoot, QStringLiteral("kanade-https-browser-refresh"));
+    QVERIFY(root.valid());
+    const QString origin = server.origin().toString();
+    server.approveDeviceGrant();
+    KanadeController c(root.path());
+    c.setSslConfigurationForTesting(trustingOnly(m_pki.trustedAuthority));
+    c.startBrowserLogin(origin, QString());
+    QTRY_VERIFY(c.authenticated() && !c.busy());
+    const auto installationId = server.installationId();
+    server.expireNextAuthenticatedRequest();
+    server.disconnectRequestsTo(QStringLiteral("/v1/auth/refresh"));
+    c.refreshDevices();
+    QTRY_VERIFY(!c.authenticated() && !c.busy());
+    QCOMPARE(c.errorCode(), QStringLiteral("network_error"));
+    server.disconnectRequestsTo(QString());
+    c.startBrowserLogin(origin, QString());
+    QTRY_VERIFY(c.authenticated() && !c.busy());
+    QCOMPARE(server.installationId(), installationId);
+    QCOMPARE(server.requestCountFor("POST", QStringLiteral("/v1/device-grants")), 1);
+}
+
+void KanadeHttpsTest::controllerBrowserStagedIdentityRejection_data()
+{
+    QTest::addColumn<QString>("suffix");
+    QTest::addColumn<int>("status");
+    QTest::addColumn<QString>("code");
+    QTest::newRow("issue-conflict") << QString() << 409 << QStringLiteral("installation_key_in_use");
+    QTest::newRow("poll-conflict") << QStringLiteral("/poll") << 409 << QStringLiteral("installation_key_in_use");
+    QTest::newRow("poll-revoked") << QStringLiteral("/poll") << 401 << QStringLiteral("installation_revoked");
+}
+
+void KanadeHttpsTest::controllerBrowserStagedIdentityRejection()
+{
+    QFETCH(QString, suffix);
+    QFETCH(int, status);
+    QFETCH(QString, code);
+    MockKanadeServer server;
+    QString error;
+    QVERIFY2(server.listenTls(m_pki.trustedServer, &error), qPrintable(error));
+    ScratchRoot root(m_approvedRoot, QStringLiteral("kanade-https-browser-draft"));
+    QVERIFY(root.valid());
+    const QString grantPath = QStringLiteral("/v1/device-grants");
+    server.rejectDraftAt(grantPath + suffix, status, code);
+    KanadeController c(root.path());
+    c.setSslConfigurationForTesting(trustingOnly(m_pki.trustedAuthority));
+    c.startBrowserLogin(server.origin().toString(), QString());
+    QTRY_VERIFY(!c.busy());
+    QCOMPARE(c.errorCode(), code);
+    QCOMPARE(server.requestCountFor("POST", grantPath), 1);
+    const auto oldKey = server.requests().first().body.value(QStringLiteral("public_key"));
+    QVERIFY(oldKey.isString());
+    c.startBrowserLogin(server.origin().toString(), QString());
+    QTRY_VERIFY(!c.authorizationCode().isEmpty());
+    QVERIFY(server.requests().last().body.value(QStringLiteral("public_key")).isString());
+    QVERIFY(server.requests().last().body.value(QStringLiteral("public_key")) != oldKey);
+    c.cancelBrowserLogin();
+}
+
+void KanadeHttpsTest::controllerBrowserOfflineForgetDoesNotRevoke()
+{
+    MockKanadeServer server;
+    QString error;
+    QVERIFY2(server.listenTls(m_pki.trustedServer, &error), qPrintable(error));
+    ScratchRoot root(m_approvedRoot, QStringLiteral("kanade-https-browser-offline"));
+    QVERIFY(root.valid());
+    const QString origin = server.origin().toString();
+    const QString selfPath = QStringLiteral("/v1/installations/self");
+    server.approveDeviceGrant();
+    KanadeController c(root.path());
+    c.setSslConfigurationForTesting(trustingOnly(m_pki.trustedAuthority));
+    c.startBrowserLogin(origin, QString());
+    QTRY_VERIFY(c.authenticated() && !c.busy());
+    server.disconnectRequestsTo(selfPath);
+    c.logout();
+    QTRY_VERIFY(!c.busy());
+    QVERIFY(c.authenticated());
+    QCOMPARE(c.errorCode(), QStringLiteral("logout_unconfirmed"));
+    const int attempts = server.requestCountFor("DELETE", selfPath);
+    QVERIFY(attempts > 0);
+    c.forgetInstallation();
+    QTRY_VERIFY(!c.busy());
+    QVERIFY(!c.authenticated());
+    QCOMPARE(c.errorCode(), QStringLiteral("installation_forgotten_local"));
+    QCOMPARE(server.requestCountFor("DELETE", selfPath), attempts);
 }
 
 QTEST_GUILESS_MAIN(KanadeHttpsTest)

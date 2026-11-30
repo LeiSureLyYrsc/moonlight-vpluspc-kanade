@@ -160,6 +160,8 @@ signals:
     // payload: the client no longer holds usable credentials and must mark
     // itself unauthenticated. The old refresh token is never re-sent.
     void authenticationLost();
+    void installationRevoked();
+    void refreshUnavailable();
 
 private:
     struct RequestContext; // defined in the .cpp

@@ -2,6 +2,9 @@
 #include "kanadeapi.h"
 
 #include <QDateTime>
+#include <QDesktopServices>
+#include <QUrlQuery>
+#include <algorithm>
 #include <QCryptographicHash>
 #include <QElapsedTimer>
 #include <QFutureWatcher>
@@ -53,15 +56,22 @@ constexpr int kPairPollIntervalMs = 2000;
 // Extra grace after the server-reported expiry before the local poll stops.
 constexpr qint64 kPairExpiryGraceSeconds = 5;
 
+#ifdef KANADE_CONTROLLER_TEST
 const QString kLoginPath = QStringLiteral("/v1/auth/login");
+#endif
 const QString kMePath = QStringLiteral("/v1/auth/me");
+#ifdef KANADE_CONTROLLER_TEST
 const QString kInstallationChallengePath = QStringLiteral("/v1/installations/challenge");
 const QString kInstallationsPath = QStringLiteral("/v1/installations");
+#endif
 const QString kDeviceChallengePath = QStringLiteral("/v1/auth/device-challenge");
 const QString kDeviceTokenPath = QStringLiteral("/v1/auth/device-token");
 const QString kDevicesPath = QStringLiteral("/v1/devices");
 const QString kPairRequestsPath = QStringLiteral("/v1/pair-requests");
 const QString kGrantsPath = QStringLiteral("/v1/grants/");
+const QString kBrowserIdentityScope = QStringLiteral("@browser-client");
+const QString kDeviceGrantsPath = QStringLiteral("/v1/device-grants");
+const QString kSelfInstallationPath = QStringLiteral("/v1/installations/self");
 
 QString loginErrorForResult(const KanadeApi::Result& result)
 {
@@ -177,6 +187,19 @@ KanadeController::KanadeController(QString approvedRoot, QObject* parent)
     m_pairPollTimer.setInterval(kPairPollIntervalMs);
     m_pairPollTimer.setSingleShot(true);
     connect(&m_pairPollTimer, &QTimer::timeout, this, &KanadeController::onPairPollTimeout);
+    m_grantPollTimer.setSingleShot(true);
+    m_grantPollTimer.setTimerType(Qt::PreciseTimer);
+    connect(&m_grantPollTimer, &QTimer::timeout, this, &KanadeController::pollDeviceGrant);
+    m_grantExpiryTimer.setSingleShot(true);
+    m_grantExpiryTimer.setTimerType(Qt::PreciseTimer);
+    connect(&m_grantExpiryTimer, &QTimer::timeout, this, [this]() {
+        failBrowserLogin(QStringLiteral("grant_expired"));
+    });
+    m_healthTimer.setInterval(15000);
+    connect(&m_healthTimer, &QTimer::timeout, this, [this]() {
+        if (m_authenticated && !m_logoutPending && !busy())
+            m_api->get(kMePath, [](const KanadeApi::Result&) {});
+    });
 
     // One worker: every load/save/forget of the installation file is serialized
     // through it, so overlapping login generations can never interleave a
@@ -239,6 +262,14 @@ void KanadeController::createApiIfNeeded()
         endSession(/*remoteBestEffort=*/false);
         setErrorCode(QStringLiteral("unauthorized"));
     });
+    connect(m_api.get(), &KanadeApi::refreshUnavailable, this, [this]() {
+        const bool signingOut = m_logoutPending;
+        endSession(false);
+        setErrorCode(signingOut ? QStringLiteral("logout_unconfirmed") : QStringLiteral("network_error"));
+    });
+    connect(m_api.get(), &KanadeApi::installationRevoked, this, [this]() {
+        finishInstallationRemoval(QStringLiteral("installation_revoked"));
+    });
 }
 
 // ---------------------------------------------------------------------------
@@ -295,6 +326,16 @@ void KanadeController::endSession(bool remoteBestEffort)
 {
     ++m_generation; // invalidates every outstanding callback
     m_busy = 0;
+    m_grantPollTimer.stop();
+    m_grantExpiryTimer.stop();
+    m_healthTimer.stop();
+    m_authorizationCode.clear();
+    m_deviceCode.clear();
+    m_grantProof.clear();
+    m_grantIdentity.privateKey.fill('\0');
+    m_grantIdentity = {};
+    m_browserLogin = false;
+    m_logoutPending = false;
     stopPairPoll();
     m_pending = PendingPair();
 
@@ -312,6 +353,8 @@ void KanadeController::endSession(bool remoteBestEffort)
         // cannot touch state belonging to a newer session.
         if (remoteBestEffort)
             m_api->logoutBestEffort();
+        else
+            m_api->clearTokens();
     }
 
     m_authenticated = false;
@@ -327,6 +370,224 @@ void KanadeController::endSession(bool remoteBestEffort)
 // Public operations
 // ---------------------------------------------------------------------------
 
+void KanadeController::startBrowserLogin(const QString& serviceUrl, const QString& confirmedOrigin)
+{
+    if (!m_supported || busy() || m_authenticated)
+        return;
+    QUrl origin, confirmed;
+    if (!KanadeApi::normalizeOrigin(serviceUrl, origin)
+        || ((origin.scheme() == QLatin1String("http") || !confirmedOrigin.isEmpty())
+            && (!KanadeApi::normalizeOrigin(confirmedOrigin, confirmed) || confirmed != origin))) {
+        setErrorCode(QStringLiteral("insecure_origin"));
+        return;
+    }
+    if (!m_dumpsSuppressed)
+        disableCredentialDumps();
+    endSession(false);
+    setErrorCode({});
+    createApiIfNeeded();
+    if (!m_api->setOrigin(origin)) {
+        setErrorCode(QStringLiteral("origin_mismatch"));
+        return;
+    }
+    const auto generation = m_generation;
+    m_browserLogin = true;
+    beginOp(generation);
+    auto store = m_store;
+    auto* watcher = new QFutureWatcher<IdentityPrep>(this);
+    connect(watcher, &QFutureWatcher<IdentityPrep>::finished, this,
+            [this, watcher, origin, generation]() {
+        const auto prep = watcher->result();
+        watcher->deleteLater();
+        if (!isCurrent(generation, origin))
+            return;
+        if (prep.outcome == IdentityPrep::Outcome::Failed) {
+            failBrowserLogin(QStringLiteral("identity_storage_failed"));
+            return;
+        }
+        if (!prep.identity.installationId.isEmpty()) {
+            m_userId = prep.identity.authorizedUserId;
+            m_installationId = prep.identity.installationId;
+            beginDeviceLogin(generation, origin, prep.identity);
+            return;
+        }
+        m_grantIdentity = prep.identity;
+        startDeviceGrant(generation, origin);
+    });
+    watcher->setFuture(QtConcurrent::run(&m_identityPool, [store, origin]() {
+        IdentityPrep prep;
+        const auto result = store->loadResult(origin, kBrowserIdentityScope, prep.identity);
+        if (result == Kanade::IdentityStore::LoadResult::Ok) {
+            if (prep.identity.installationId.isEmpty() == prep.identity.authorizedUserId.isEmpty())
+                prep.outcome = IdentityPrep::Outcome::Loaded;
+        } else if (result == Kanade::IdentityStore::LoadResult::NotFound) {
+            prep.identity = Kanade::generateIdentity();
+            if (!prep.identity.privateKey.isEmpty() && store->save(origin, kBrowserIdentityScope, prep.identity))
+                prep.outcome = IdentityPrep::Outcome::Created;
+        }
+        return prep;
+    }));
+}
+
+void KanadeController::failBrowserLogin(const QString& error)
+{
+    endSession(false);
+    setErrorCode(error);
+}
+
+void KanadeController::cancelBrowserLogin()
+{
+    if (authorizing())
+        failBrowserLogin({});
+}
+
+void KanadeController::openAuthorizationPage()
+{
+    if (!authorizing() || m_authorizationCode.isEmpty())
+        return;
+    QUrl url = m_api->origin();
+    url.setPath(QStringLiteral("/authorize"));
+    QUrlQuery query;
+    query.addQueryItem(QStringLiteral("code"), m_authorizationCode);
+    url.setQuery(query);
+    setErrorCode(QDesktopServices::openUrl(url) ? QString() : QStringLiteral("browser_open_failed"));
+}
+
+void KanadeController::startDeviceGrant(quint64 generation, const QUrl& origin)
+{
+    const QJsonObject body{{QStringLiteral("role"), QStringLiteral("client")},
+                           {QStringLiteral("public_key"), QString::fromLatin1(m_grantIdentity.publicKey)},
+                           {QStringLiteral("label"), QStringLiteral("Moonlight")}};
+    m_api->post(kDeviceGrantsPath, body, false, [this, generation, origin](const KanadeApi::Result& r) {
+        if (!isCurrent(generation, origin))
+            return;
+        if (r.kind != KanadeApi::ErrorKind::None) {
+            if (r.kind == KanadeApi::ErrorKind::HttpError && r.httpStatus == 409
+                && r.serverCode == QLatin1String("installation_key_in_use")) {
+                finishInstallationRemoval(QStringLiteral("installation_key_in_use"));
+                return;
+            }
+            failBrowserLogin(loginErrorForResult(r));
+            return;
+        }
+        const QString code = r.body.value(QStringLiteral("user_code")).toString();
+        const QString deviceCode = r.body.value(QStringLiteral("device_code")).toString();
+        const qint64 now = QDateTime::currentSecsSinceEpoch();
+        const double expiresAt = r.body.value(QStringLiteral("expires_at")).toDouble();
+        const double interval = r.body.value(QStringLiteral("interval")).toDouble();
+        const bool codeValid = code.size() == 16
+            && std::all_of(code.cbegin(), code.cend(), [](QChar ch) {
+                const auto c = ch.unicode();
+                return (c >= 'A' && c <= 'F') || (c >= '0' && c <= '9');
+            });
+        if (!codeValid || !(expiresAt > now && expiresAt <= now + 3600)
+            || qint64(expiresAt) != expiresAt || !(interval >= 1 && interval <= 300)
+            || int(interval) != interval) {
+            failBrowserLogin(QStringLiteral("protocol_error"));
+            return;
+        }
+        m_grantProof = Kanade::signDeviceGrant(m_grantIdentity, deviceCode);
+        if (m_grantProof.isEmpty()) {
+            failBrowserLogin(QStringLiteral("protocol_error"));
+            return;
+        }
+        m_deviceCode = deviceCode;
+        m_authorizationCode = code;
+        m_grantDurationMs = (qint64(expiresAt) - now) * 1000;
+        m_grantClock.start();
+        m_grantIntervalMs = int(interval) * 1000;
+        m_grantExpiryTimer.start(int(m_grantDurationMs));
+        m_grantPollTimer.start(m_grantIntervalMs);
+        emit stateChanged();
+    });
+}
+
+void KanadeController::pollDeviceGrant()
+{
+    if (!authorizing() || m_deviceCode.isEmpty())
+        return;
+    const auto generation = m_generation;
+    const auto origin = m_api->origin();
+    const QJsonObject body{{QStringLiteral("device_code"), m_deviceCode},
+                           {QStringLiteral("proof"), QString::fromLatin1(m_grantProof)}};
+    m_api->post(kDeviceGrantsPath + QStringLiteral("/poll"), body, false,
+                [this, generation, origin](const KanadeApi::Result& r) {
+        if (!isCurrent(generation, origin))
+            return;
+        if (m_grantClock.elapsed() >= m_grantDurationMs) {
+            failBrowserLogin(QStringLiteral("grant_expired"));
+            return;
+        }
+        using Error = KanadeApi::ErrorKind;
+        if (r.kind == Error::Timeout || r.kind == Error::Network
+            || (r.kind == Error::HttpError && (r.httpStatus >= 500 || r.httpStatus == 429))) {
+            setErrorCode(loginErrorForResult(r));
+            m_grantPollTimer.start(std::max(2000, m_grantIntervalMs));
+            return;
+        }
+        if (r.kind != Error::None) {
+            if (r.kind == Error::HttpError && r.httpStatus == 401
+                && r.serverCode == QLatin1String("installation_revoked")) {
+                finishInstallationRemoval(QStringLiteral("installation_revoked"));
+                return;
+            }
+            if (r.kind == Error::HttpError && r.httpStatus == 409
+                && r.serverCode == QLatin1String("installation_key_in_use")) {
+                finishInstallationRemoval(QStringLiteral("installation_key_in_use"));
+                return;
+            }
+            static const QHash<QString, int> terminal{{QStringLiteral("grant_not_found"), 404},
+                {QStringLiteral("proof_invalid"), 401}, {QStringLiteral("grant_denied"), 403},
+                {QStringLiteral("grant_expired"), 410}};
+            failBrowserLogin(r.kind == Error::HttpError && terminal.value(r.serverCode) == r.httpStatus
+                                 && r.httpStatus != 0 ? r.serverCode : loginErrorForResult(r));
+            return;
+        }
+        const QString status = r.body.value(QStringLiteral("status")).toString();
+        if (r.httpStatus == 200 && status == QLatin1String("pending")) {
+            setErrorCode({});
+            m_grantPollTimer.start(m_grantIntervalMs);
+            return;
+        }
+        const QString installation = r.body.value(QStringLiteral("installation_id")).toString();
+        const QString user = r.body.value(QStringLiteral("user_id")).toString();
+        if (r.httpStatus != 200 || status != QLatin1String("approved")
+            || !isCanonicalUuidString(installation) || !isCanonicalUuidString(user)) {
+            failBrowserLogin(QStringLiteral("protocol_error"));
+            return;
+        }
+        m_grantExpiryTimer.stop();
+        m_authorizationCode.clear();
+        m_deviceCode.clear();
+        m_grantProof.clear();
+        auto identity = std::move(m_grantIdentity);
+        identity.installationId = installation;
+        identity.authorizedUserId = user;
+        m_userId = user;
+        m_installationId = installation;
+        setErrorCode({});
+        emit stateChanged();
+        auto store = m_store;
+        auto* watcher = new QFutureWatcher<bool>(this);
+        connect(watcher, &QFutureWatcher<bool>::finished, this,
+                [this, watcher, generation, origin, identity]() {
+            const bool saved = watcher->result();
+            watcher->deleteLater();
+            if (!isCurrent(generation, origin))
+                return;
+            if (!saved) {
+                failBrowserLogin(QStringLiteral("identity_storage_failed"));
+                return;
+            }
+            beginDeviceLogin(generation, origin, identity);
+        });
+        watcher->setFuture(QtConcurrent::run(&m_identityPool, [store, origin, identity]() {
+            return store->save(origin, kBrowserIdentityScope, identity);
+        }));
+    });
+}
+
+#ifdef KANADE_CONTROLLER_TEST
 void KanadeController::login(const QString& serviceUrl, const QString& login,
                              const QString& password)
 {
@@ -410,12 +671,18 @@ void KanadeController::afterLogin(const QJsonObject& tokenPair, quint64 generati
     verifyMe(generation, origin);
 }
 
+#endif
+
 void KanadeController::verifyMe(quint64 generation, const QUrl& origin)
 {
     m_api->get(kMePath, [this, generation, origin](const KanadeApi::Result& result) {
         if (!isCurrent(generation, origin))
             return;
         if (result.kind != KanadeApi::ErrorKind::None) {
+            if (m_browserLogin) {
+                failBrowserLogin(loginErrorForResult(result));
+                return;
+            }
             endOp(generation);
             const QString code = loginErrorForResult(result);
             if (code == QStringLiteral("unauthorized")
@@ -428,7 +695,11 @@ void KanadeController::verifyMe(quint64 generation, const QUrl& origin)
 
         const QJsonObject user = result.body.value(QStringLiteral("user")).toObject();
         const QString userId = user.value(QStringLiteral("id")).toString();
-        if (!isCanonicalUuidString(userId)) {
+        if (!isCanonicalUuidString(userId) || (m_browserLogin && userId != m_userId)) {
+            if (m_browserLogin) {
+                failBrowserLogin(QStringLiteral("protocol_error"));
+                return;
+            }
             endOp(generation);
             setErrorCode(QStringLiteral("protocol_error"));
             return;
@@ -450,19 +721,28 @@ void KanadeController::verifyMe(quint64 generation, const QUrl& origin)
             }
             m_userId = userId;
             m_authenticated = true;
+            if (m_browserLogin)
+                m_healthTimer.start();
             emit stateChanged();
             // loadDevices owns the remaining busy budget for this operation.
             loadDevices(generation, origin);
             return;
         }
 
+#ifdef KANADE_CONTROLLER_TEST
         // Account token (installation == null): it authenticates the user only.
         // The device step comes next; keep the busy budget across it.
-        m_userId = userId;
-        prepareIdentity(generation, origin);
+        if (!m_browserLogin) {
+            m_userId = userId;
+            prepareIdentity(generation, origin);
+            return;
+        }
+#endif
+        failBrowserLogin(QStringLiteral("device_required"));
     });
 }
 
+#ifdef KANADE_CONTROLLER_TEST
 void KanadeController::prepareIdentity(quint64 generation, const QUrl& origin)
 {
     if (!m_store) {
@@ -679,6 +959,8 @@ void KanadeController::beginEnrollment(quint64 generation, const QUrl& origin,
                 });
 }
 
+#endif
+
 void KanadeController::beginDeviceLogin(quint64 generation, const QUrl& origin,
                                         const Kanade::InstallationIdentity& identity)
 {
@@ -692,6 +974,17 @@ void KanadeController::beginDeviceLogin(quint64 generation, const QUrl& origin,
                     if (!isCurrent(generation, origin))
                         return;
                     if (result.kind != KanadeApi::ErrorKind::None) {
+                        if (m_browserLogin) {
+                            // The challenge endpoint deliberately conflates missing,
+                            // disabled and revoked. Discard an unacceptable identity
+                            // only on the structured response, without claiming revocation.
+                            if (result.kind == KanadeApi::ErrorKind::HttpError && result.httpStatus == 404
+                                && result.serverCode == QLatin1String("installation_not_found"))
+                                finishInstallationRemoval(QStringLiteral("installation_unavailable"));
+                            else
+                                failBrowserLogin(loginErrorForResult(result));
+                            return;
+                        }
                         endOp(generation);
                         setErrorCode(loginErrorForResult(result));
                         return;
@@ -708,6 +1001,10 @@ void KanadeController::beginDeviceLogin(quint64 generation, const QUrl& origin,
                                 if (!isCurrent(generation, origin))
                                     return;
                                 if (proof.isEmpty()) {
+                                    if (m_browserLogin) {
+                                        failBrowserLogin(QStringLiteral("protocol_error"));
+                                        return;
+                                    }
                                     endOp(generation);
                                     setErrorCode(QStringLiteral("protocol_error"));
                                     return;
@@ -724,7 +1021,15 @@ void KanadeController::beginDeviceLogin(quint64 generation, const QUrl& origin,
                                                 const KanadeApi::Result& r) {
                                                 if (!isCurrent(generation, origin))
                                                     return;
-                                                if (r.kind != KanadeApi::ErrorKind::None) {
+                                                 if (r.kind != KanadeApi::ErrorKind::None) {
+                                                     if (m_browserLogin) {
+                                                         if (r.kind == KanadeApi::ErrorKind::HttpError && r.httpStatus == 401
+                                                             && r.serverCode == QLatin1String("installation_revoked"))
+                                                             finishInstallationRemoval(QStringLiteral("installation_revoked"));
+                                                         else
+                                                             failBrowserLogin(loginErrorForResult(r));
+                                                         return;
+                                                     }
                                                     endOp(generation);
                                                     setErrorCode(loginErrorForResult(r));
                                                     return;
@@ -745,6 +1050,10 @@ void KanadeController::adoptDeviceTokens(const QJsonObject& tokenPair, quint64 g
                                          const Kanade::InstallationIdentity& identity)
 {
     if (!KanadeApi::tokenPairIsUsable(tokenPair)) {
+        if (m_browserLogin) {
+            failBrowserLogin(QStringLiteral("protocol_error"));
+            return;
+        }
         endOp(generation);
         setErrorCode(QStringLiteral("protocol_error"));
         return;
@@ -756,7 +1065,8 @@ void KanadeController::adoptDeviceTokens(const QJsonObject& tokenPair, quint64 g
     // The account token family is no longer needed: revoke it best-effort
     // BEFORE adopting the device credential (the request uses a snapshot, so it
     // cannot affect the new tokens).
-    m_api->logoutBestEffort();
+    if (m_api->hasTokens())
+        m_api->logoutBestEffort();
     m_api->adoptTokenPair(tokenPair);
 
     // Final gate: the device token must resolve to this very installation.
@@ -1107,51 +1417,77 @@ void KanadeController::removeGrant(const QString& grantId)
 
 void KanadeController::logout()
 {
-    if (!m_supported)
+#ifdef KANADE_CONTROLLER_TEST
+    if (!m_browserLogin && !m_authenticated && busy()) {
+        endSession(true); // legacy fixture cancellation
+        setErrorCode({});
         return;
-    endSession(/*remoteBestEffort=*/true);
-    setErrorCode(QString());
+    }
+#endif
+    if (!m_supported || !m_authenticated || m_logoutPending || busy())
+        return;
+    setErrorCode({});
+    m_logoutPending = true;
+    teardownOnline(false, Kanade::KanadeSession::StopReason::Logout);
+    const auto generation = m_generation;
+    const auto origin = m_api->origin();
+    beginOp(generation);
+    m_api->del(kSelfInstallationPath, [this, generation, origin](const KanadeApi::Result& r) {
+        if (!isCurrent(generation, origin))
+            return;
+        if (r.httpStatus >= 200 && r.httpStatus < 300 && r.kind == KanadeApi::ErrorKind::None) {
+            finishInstallationRemoval(QStringLiteral("installation_removed"));
+            return;
+        }
+        if (r.kind == KanadeApi::ErrorKind::HttpError && r.httpStatus == 401) {
+            endSession(false);
+            setErrorCode(QStringLiteral("logout_unconfirmed"));
+            return;
+        }
+        m_logoutPending = false;
+        endOp(generation);
+        setErrorCode(QStringLiteral("logout_unconfirmed"));
+    });
 }
 
 void KanadeController::forgetInstallation()
 {
-    if (!m_supported || !m_api || !m_store)
+    if (!m_supported || !m_api || !m_store || busy())
         return;
+    finishInstallationRemoval(QStringLiteral("installation_forgotten_local"));
+}
 
+void KanadeController::finishInstallationRemoval(const QString& status)
+{
     const QUrl origin = m_api->origin();
-    const QString userId = m_userId;
-    const QString installationId = m_installationId;
+    const QString scope = m_browserLogin || !m_authenticated ? kBrowserIdentityScope : m_userId;
+    endSession(false);
+    setErrorCode(status);
 
-    endSession(/*remoteBestEffort=*/true);
-
-    if (!origin.isValid() || userId.isEmpty() || installationId.isEmpty()) {
-        // Nothing scoped to delete: the session is already gone locally.
-        setErrorCode(QString());
-        emit stateChanged();
+    if (!origin.isValid() || scope.isEmpty())
         return;
-    }
 
     // File deletion runs on the serialized identity worker: it must not block
     // the UI thread, and it must not interleave with a simultaneous load/save.
-    const quint64 forgetGeneration = ++m_generation;
-    m_busy = 0;
-    emit stateChanged();
+    const quint64 forgetGeneration = m_generation;
+    beginOp(forgetGeneration);
 
     auto store = m_store;
     auto* watcher = new QFutureWatcher<bool>(this);
     connect(watcher, &QFutureWatcher<bool>::finished, this,
-            [this, watcher, forgetGeneration]() {
+            [this, watcher, forgetGeneration, status]() {
                 const bool forgotten = watcher->result();
                 watcher->deleteLater();
                 // The session was already ended.  If a newer generation started
                 // meanwhile, that operation owns the error property now.
                 if (m_generation != forgetGeneration)
                     return;
-                setErrorCode(forgotten ? QString()
+                endOp(forgetGeneration);
+                setErrorCode(forgotten ? status
                                        : QStringLiteral("identity_storage_failed"));
             });
-    watcher->setFuture(QtConcurrent::run(&m_identityPool, [store, origin, userId]() {
-        return store->forget(origin, userId);
+    watcher->setFuture(QtConcurrent::run(&m_identityPool, [store, origin, scope]() {
+        return store->forget(origin, scope);
     }));
 }
 

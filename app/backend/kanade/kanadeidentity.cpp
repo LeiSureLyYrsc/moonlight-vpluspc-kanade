@@ -512,6 +512,26 @@ QByteArray signChallenge(const QString& userId,
 
 namespace Kanade {
 
+QByteArray signDeviceGrant(const InstallationIdentity& identity, const QString& deviceCode)
+{
+    if (deviceCode.isEmpty() || deviceCode.size() > 512)
+        return {};
+    for (const QChar ch : deviceCode) {
+        if (ch.unicode() < 0x21 || ch.unicode() > 0x7e)
+            return {};
+    }
+    bool ok = false;
+    QByteArray seed = ed25519SeedFromIdentity(identity, &ok);
+    if (!ok || ed25519DerivePublic(seed).toBase64() != identity.publicKey) {
+        OPENSSL_cleanse(seed.data(), static_cast<size_t>(seed.size()));
+        return {};
+    }
+    const QByteArray proof = ed25519Sign(seed, QByteArrayLiteral("kanade.device.grant.v1\n")
+                                       + deviceCode.toUtf8() + '\n' + identity.publicKey);
+    OPENSSL_cleanse(seed.data(), static_cast<size_t>(seed.size()));
+    return proof.toBase64();
+}
+
 InstallationIdentity generateIdentity()
 {
     InstallationIdentity identity;
@@ -1703,6 +1723,8 @@ QByteArray buildSealedPayload(const QString& origin, const QString& userId,
     object.insert(QStringLiteral("installation_id"), identity.installationId);
     object.insert(QStringLiteral("key_version"), identity.keyVersion);
     object.insert(QStringLiteral("seed"), QString::fromLatin1(seed.toBase64()));
+    if (!identity.authorizedUserId.isEmpty())
+        object.insert(QStringLiteral("authorized_user_id"), identity.authorizedUserId);
 
     QByteArray payload(kSealedPayloadMagic);
     payload += '\n';
@@ -1711,7 +1733,8 @@ QByteArray buildSealedPayload(const QString& origin, const QString& userId,
 }
 
 bool parseSealedPayload(const QByteArray& payload, const QString& origin, const QString& userId,
-                        const QString& installationId, int keyVersion, QByteArray& seed)
+                        const QString& installationId, int keyVersion, QByteArray& seed,
+                        QString& authorizedUserId)
 {
     const QByteArray magic = QByteArray(kSealedPayloadMagic) + '\n';
     if (!payload.startsWith(magic) || payload.size() > kMaxSealedBlobBytes) {
@@ -1736,6 +1759,10 @@ bool parseSealedPayload(const QByteArray& payload, const QString& origin, const 
         !jsonStringField(object, "seed", payloadSeed)) {
         return false;
     }
+    const QJsonValue owner = object.value(QStringLiteral("authorized_user_id"));
+    if (!owner.isUndefined() && (!isCanonicalUuid(owner.toString()) || installationId.isEmpty()))
+        return false;
+    authorizedUserId = owner.toString();
     seed = strictB64Decode(payloadSeed.toLatin1());
     return seed.size() == 32;
 }
@@ -1867,8 +1894,9 @@ IdentityStore::LoadResult IdentityStore::loadResult(const QUrl& origin, const QS
         return LoadResult::Error;
     }
     QByteArray seed;
+    QString authorizedUserId;
     const bool sealedOk = parseSealedPayload(payload, originCanon, userId, installationId,
-                                             static_cast<int>(keyVersion), seed);
+                                             static_cast<int>(keyVersion), seed, authorizedUserId);
     OPENSSL_cleanse(payload.data(), static_cast<size_t>(payload.size()));
     if (!sealedOk) {
         OPENSSL_cleanse(seed.data(), static_cast<size_t>(seed.size()));
@@ -1890,6 +1918,7 @@ IdentityStore::LoadResult IdentityStore::loadResult(const QUrl& origin, const QS
     loaded.publicKey = derivedPublic.toBase64();
     loaded.installationId = installationId;
     loaded.keyVersion = static_cast<int>(keyVersion);
+    loaded.authorizedUserId = authorizedUserId;
     OPENSSL_cleanse(seed.data(), static_cast<size_t>(seed.size()));
     out = loaded;
     return LoadResult::Ok;
@@ -1906,6 +1935,8 @@ bool IdentityStore::save(const QUrl& origin, const QString& userId,
     QString originCanon;
     if (!validateInputs(origin, userId, originCanon) ||
         (!identity.installationId.isEmpty() && !isCanonicalUuid(identity.installationId)) ||
+        (!identity.authorizedUserId.isEmpty() &&
+         (identity.installationId.isEmpty() || !isCanonicalUuid(identity.authorizedUserId))) ||
         !validKeyVersion(identity.keyVersion) || !identityKeypairConsistent(identity)) {
         return false;
     }

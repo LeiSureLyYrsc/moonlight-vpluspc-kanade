@@ -480,6 +480,17 @@ void KanadeApi::finishRequest(RequestContext* context)
         return;
     }
 
+    const bool revoked = context->authenticated && result.kind == ErrorKind::HttpError
+        && result.httpStatus == 401
+        && result.serverCode == QLatin1String("installation_revoked");
+    if (revoked) {
+        const auto completion = std::move(context->completion);
+        complete(context, result);
+        clearTokens();
+        emit installationRevoked();
+        deliver(completion, result);
+        return;
+    }
     complete(context, result);
 }
 
@@ -527,11 +538,24 @@ void KanadeApi::finishRefresh(const Result& result)
     // Definitive or ambiguous failure: fail closed. The old refresh token is
     // never re-sent and no waiter is retried with stale credentials.
     clearTokens();
+    if (result.kind == ErrorKind::HttpError && result.httpStatus == 401
+        && result.serverCode == QLatin1String("installation_revoked")) {
+        emit installationRevoked();
+        flushRefreshWaiters(false, result);
+        return;
+    }
+    const auto tokenEpoch = m_tokenEpoch;
     flushRefreshWaiters(false, result.kind == ErrorKind::None
                                    ? Result{ErrorKind::HttpError, 401,
                                             QStringLiteral("token_invalid"), QJsonObject()}
                                    : result);
-    emit authenticationLost();
+    if (tokenEpoch != m_tokenEpoch)
+        return;
+    if (result.kind != ErrorKind::HttpError || result.httpStatus >= 500
+             || result.httpStatus == 429)
+        emit refreshUnavailable();
+    else
+        emit authenticationLost();
 }
 
 void KanadeApi::flushRefreshWaiters(bool success, const Result& failure)

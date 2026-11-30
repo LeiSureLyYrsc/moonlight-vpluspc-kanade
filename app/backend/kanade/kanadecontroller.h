@@ -4,6 +4,7 @@
 #define KANADECONTROLLER_H
 
 #include <QJsonObject>
+#include <QElapsedTimer>
 #include <QMutex>
 #include <QObject>
 #include <QPointer>
@@ -56,13 +57,13 @@ class ManagedNativeController;
 // Kanade online-mode controller (P1 client control plane).
 //
 // This is the single C++ object the QML layer (gui/KanadeDevices.qml, exposed
-// as the "KanadeController" singleton) talks to.  It owns account login, the
+// as the "KanadeController" singleton) talks to.  It owns browser authorization, the
 // client installation identity, the two authorization methods, the device
 // snapshot, sign-out and "forget this installation".  It performs no streaming,
 // no sidecar I/O and no data-plane mapping: the page it backs must keep the
 // connect action disabled, because this class has no way to make it true.
 //
-// Contract notes (verified read-only against Kanade api/auth.py and
+// Legacy fixture contract notes (verified read-only against Kanade api/auth.py and
 // api/pairing.py at 4353a153):
 //   * POST /v1/auth/login -> TokenPair whose `installation` is NULL: it is an
 //     ACCOUNT credential and grants no device authority.
@@ -111,10 +112,8 @@ class ManagedNativeController;
 //     explicit actions.  When the server snapshot says a request was approved
 //     after a cancel, that truth wins: the device list is refreshed and the
 //     cancel is never reported as having succeeded.
-//   * Logout is local-first: the local session ends even if the service is
-//     unreachable.  The remote family logout is one best-effort request using
-//     the credentials that were just dropped, so it cannot clear a newer
-//     session.
+//   * Sign-out uses a device-bound self-removal request. Forget is a separate
+//     local-only operation; it never claims that the server revoked anything.
 //
 // Threading: all members live on the thread that created the controller.  Key
 // generation, DPAPI load/save and challenge signing cannot stall the UI, so
@@ -131,6 +130,8 @@ class KanadeController : public QObject
     Q_PROPERTY(QVariantList devices READ devices NOTIFY devicesChanged)
     Q_PROPERTY(QString pairState READ pairState NOTIFY pairStateChanged)
     Q_PROPERTY(QString errorCode READ errorCode NOTIFY errorCodeChanged)
+    Q_PROPERTY(QString authorizationCode READ authorizationCode NOTIFY stateChanged)
+    Q_PROPERTY(bool authorizing READ authorizing NOTIFY stateChanged)
 
     // --- Managed online session (additive; existing API unchanged) -----------
     Q_PROPERTY(bool onlineSupported READ onlineSupported NOTIFY onlineChanged)
@@ -172,6 +173,8 @@ public:
     QVariantList devices() const { return m_devices; }
     QString pairState() const { return m_pairState; }
     QString errorCode() const { return m_errorCode; }
+    QString authorizationCode() const { return m_authorizationCode; }
+    bool authorizing() const { return m_browserLogin && !m_authenticated; }
 
     bool onlineSupported() const;
     QString onlineState() const;
@@ -213,18 +216,20 @@ public:
     Q_INVOKABLE QObject* createNativeStream(const QString& appId);
     Q_INVOKABLE void discardUnstartedNativeStream(QObject* stream);
     Q_INVOKABLE void stopNativeApp();
-    // Account login.  serviceUrl must be a bare https origin; anything else is
-    // rejected locally with "insecure_origin" before any network activity.
-    // Any previous session (including a different origin) is ended first.
-    Q_INVOKABLE void login(const QString& serviceUrl, const QString& login,
+    // A bare HTTPS origin is preferred. Existing HTTP support requires the
+    // exact normalized origin to have been explicitly confirmed by the user.
+    Q_INVOKABLE void startBrowserLogin(const QString& serviceUrl, const QString& confirmedOrigin);
+    Q_INVOKABLE void cancelBrowserLogin();
+    Q_INVOKABLE void openAuthorizationPage();
+#ifdef KANADE_CONTROLLER_TEST
+    void login(const QString& serviceUrl, const QString& login,
                            const QString& password);
-    Q_INVOKABLE void loginWithHttpConsent(const QString& serviceUrl, const QString& login,
+    void loginWithHttpConsent(const QString& serviceUrl, const QString& login,
                                           const QString& password, const QString& confirmedOrigin);
+#endif
 
-    // Local-first sign-out: ends this session immediately, then makes one
-    // best-effort remote logout of the family it held.  The sealed installation
-    // identity is kept for the next login of the SAME account, which must be
-    // verified again through /auth/me.
+    // Revoke this installation on the service using the device principal.
+    // A failed request does not establish revocation.
     Q_INVOKABLE void logout();
 
     // Re-reads GET /v1/devices (read-only, safe to repeat).
@@ -337,6 +342,10 @@ private:
 
     void createApiIfNeeded();
     void endSession(bool remoteBestEffort);
+    void startDeviceGrant(quint64 generation, const QUrl& origin);
+    void pollDeviceGrant();
+    void failBrowserLogin(const QString& error);
+    void finishInstallationRemoval(const QString& status);
     void setErrorCode(const QString& code);
     void setPairState(const QString& state);
     void setDevices(QVariantList devices);
@@ -347,11 +356,13 @@ private:
     void beginOp(quint64 generation);
     void endOp(quint64 generation);
 
-    void afterLogin(const QJsonObject& tokenPair, quint64 generation, const QUrl& origin);
     void verifyMe(quint64 generation, const QUrl& origin);
+#ifdef KANADE_CONTROLLER_TEST
+    void afterLogin(const QJsonObject& tokenPair, quint64 generation, const QUrl& origin);
     void prepareIdentity(quint64 generation, const QUrl& origin);
     void beginEnrollment(quint64 generation, const QUrl& origin,
                          const Kanade::InstallationIdentity& identity);
+#endif
     void beginDeviceLogin(quint64 generation, const QUrl& origin,
                           const Kanade::InstallationIdentity& identity);
     void adoptDeviceTokens(const QJsonObject& tokenPair, quint64 generation, const QUrl& origin,
@@ -425,6 +436,18 @@ private:
     std::unique_ptr<KanadeApi> m_api;
     std::shared_ptr<Kanade::IdentityStore> m_store;
     QTimer m_pairPollTimer;
+    QTimer m_grantPollTimer;
+    QTimer m_grantExpiryTimer;
+    QTimer m_healthTimer;
+    QElapsedTimer m_grantClock;
+    qint64 m_grantDurationMs = 0;
+    int m_grantIntervalMs = 0;
+    bool m_browserLogin = false;
+    bool m_logoutPending = false;
+    QString m_authorizationCode;
+    QString m_deviceCode;
+    QByteArray m_grantProof;
+    Kanade::InstallationIdentity m_grantIdentity;
 
     QString m_approvedRoot;
     bool m_supported = false;

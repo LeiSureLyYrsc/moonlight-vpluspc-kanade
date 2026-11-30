@@ -204,6 +204,10 @@ void MockKanadeServer::readFrom(QSslSocket* socket, const std::shared_ptr<QByteA
 
     *handled = true; // one request per connection: never dispatch twice
     m_requests.append(request);
+    if (!m_disconnectPath.isEmpty() && request.path == m_disconnectPath) {
+        socket->abort();
+        return;
+    }
 
     int delay = 0;
     if (!m_delayPath.isEmpty() && m_delayPath == request.path) {
@@ -216,9 +220,9 @@ void MockKanadeServer::readFrom(QSslSocket* socket, const std::shared_ptr<QByteA
 
 void MockKanadeServer::respond(QSslSocket* socket, const Reply& reply, int delayMs)
 {
-    const QByteArray body = reply.hasJsonBody ? jsonBytes(reply.json) : QByteArray();
+    const QByteArray body = reply.hasJsonBody ? jsonBytes(reply.json) : reply.htmlBody;
     QByteArray head = "HTTP/1.1 " + QByteArray::number(reply.status) + " Status\r\n";
-    head += "Content-Type: application/json\r\n";
+    head += reply.htmlBody.isEmpty() ? "Content-Type: application/json\r\n" : "Content-Type: text/html\r\n";
     head += "Content-Length: " + QByteArray::number(body.size()) + "\r\n";
     head += "Cache-Control: no-store\r\n";
     for (const auto& header : reply.extraHeaders) {
@@ -250,6 +254,61 @@ void MockKanadeServer::respond(QSslSocket* socket, const Reply& reply, int delay
 
 MockKanadeServer::Reply MockKanadeServer::dispatch(const Request& request)
 {
+    if (!m_rejectDraftPath.isEmpty() && request.path == m_rejectDraftPath) {
+        m_rejectDraftPath.clear();
+        return errorReply(m_rejectDraftStatus, m_rejectDraftCode);
+    }
+    if (m_installationRevoked && principalFor(request.authorization) == QLatin1String("device"))
+        return errorReply(401, QStringLiteral("installation_revoked"));
+    if (request.method == QByteArrayLiteral("DELETE") && request.path == QLatin1String("/v1/installations/self")) {
+        if (principalFor(request.authorization) != QLatin1String("device"))
+            return errorReply(403, QStringLiteral("device_required"));
+        revokeInstallation();
+        Reply reply;
+        reply.status = 204;
+        reply.hasJsonBody = false;
+        return reply;
+    }
+    if (request.method == QByteArrayLiteral("POST") && request.path == QLatin1String("/v1/device-grants")) {
+        if (!request.authorization.isEmpty() || request.body.value(QStringLiteral("role")) != QStringLiteral("client")
+            || request.body.value(QStringLiteral("label")) != QStringLiteral("Moonlight"))
+            return errorReply(422, QStringLiteral("invalid_request"));
+        m_deviceGrantPublicKey = request.body.value(QStringLiteral("public_key")).toString().toLatin1();
+        Reply reply;
+        reply.status = 201;
+        reply.json = {{QStringLiteral("user_code"), QStringLiteral("ABCDEF0123456789")},
+                      {QStringLiteral("device_code"), QStringLiteral("fixture-device-code")},
+                      {QStringLiteral("expires_at"), double(QDateTime::currentSecsSinceEpoch() + 30)},
+                      {QStringLiteral("interval"), 1},
+                      {QStringLiteral("verification_uri"), QStringLiteral("https://untrusted.invalid/")}};
+        return reply;
+    }
+    if (request.method == QByteArrayLiteral("POST") && request.path == QLatin1String("/v1/device-grants/poll")) {
+        if (m_deviceGrantPublicKey.isEmpty() || !request.authorization.isEmpty()
+            || request.body.value(QStringLiteral("device_code")) != QStringLiteral("fixture-device-code"))
+            return errorReply(404, QStringLiteral("grant_not_found"));
+        if (!verifyProof(m_deviceGrantPublicKey,
+                         QByteArrayLiteral("kanade.device.grant.v1\nfixture-device-code\n") + m_deviceGrantPublicKey,
+                         request.body.value(QStringLiteral("proof")).toString().toLatin1()))
+            return errorReply(401, QStringLiteral("proof_invalid"));
+        if (m_deviceGrantDenied)
+            return errorReply(403, QStringLiteral("grant_denied"));
+        Reply reply;
+        reply.status = 200;
+        if (!m_deviceGrantApproved) {
+            reply.json = {{QStringLiteral("status"), QStringLiteral("pending")}};
+            return reply;
+        }
+        if (m_publicKey != m_deviceGrantPublicKey) {
+            m_installationId = nextId("browser-installation");
+            m_publicKey = m_deviceGrantPublicKey;
+            m_installationRevoked = false;
+        }
+        reply.json = {{QStringLiteral("status"), QStringLiteral("approved")},
+                      {QStringLiteral("installation_id"), m_installationId},
+                      {QStringLiteral("user_id"), m_userId}};
+        return reply;
+    }
     // Injected one-shot expiry wins over any route, so a test can force the
     // 401 -> refresh -> retry path on exactly the request it expects.
     if (m_expireCountdown > 0 && !principalFor(request.authorization).isEmpty()) {
@@ -279,6 +338,14 @@ MockKanadeServer::Reply MockKanadeServer::dispatch(const Request& request)
         return handleInstallations(request);
     }
     if (request.path == QLatin1String("/v1/auth/device-challenge")) {
+        if (m_htmlNotFound) {
+            m_htmlNotFound = false;
+            Reply reply;
+            reply.status = 404;
+            reply.hasJsonBody = false;
+            reply.htmlBody = QByteArrayLiteral("<html>Not Found</html>");
+            return reply;
+        }
         return handleDeviceChallenge(request);
     }
     if (request.path == QLatin1String("/v1/auth/device-token")) {
@@ -545,7 +612,7 @@ MockKanadeServer::Reply MockKanadeServer::handleInstallations(const Request& req
 MockKanadeServer::Reply MockKanadeServer::handleDeviceChallenge(const Request& request)
 {
     const QString installationId = request.body.value(QStringLiteral("installation_id")).toString();
-    if (installationId != m_installationId || m_publicKey.isEmpty()) {
+    if (installationId != m_installationId || m_publicKey.isEmpty() || m_installationRevoked) {
         return errorReply(404, QStringLiteral("installation_not_found"));
     }
 

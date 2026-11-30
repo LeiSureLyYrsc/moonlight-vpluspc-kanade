@@ -1,5 +1,4 @@
-QT += core network concurrent
-QT -= gui
+QT += core gui network concurrent
 CONFIG += console c++17
 CONFIG -= app_bundle
 TARGET = kanade_control_test
@@ -34,7 +33,7 @@ DEFINES += KANADE_DISABLE_WIN32_IDENTITY
 # binding cannot be linked.  The guard compiles it out; the controller then
 # reports native "unavailable" and can never report onlineReady==true, which is
 # the honest answer for a build with no native path.
-DEFINES += KANADE_CONTROL_PLANE_TEST_ONLY
+DEFINES += KANADE_CONTROLLER_TEST KANADE_CONTROL_PLANE_TEST_ONLY
 
 INCLUDEPATH += $$PWD/../../app
 
