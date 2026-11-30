@@ -32,3 +32,25 @@ CONFIG(release, debug|release) {
 QMAKE_CFLAGS   += $$(CFLAGS)
 QMAKE_CXXFLAGS += $$(CXXFLAGS)
 QMAKE_LFLAGS   += $$(LDFLAGS)
+
+# Unsigned Kanade x64 packaging experiment; leave all other builds untouched.
+win32-msvc:build_pass:CONFIG(release, debug|release):contains(QT_ARCH, x86_64) {
+    moonlight_sccache = $$(MOONLIGHT_SCCACHE)
+    moonlight_portable_jom = $$(MOONLIGHT_KANADE_PORTABLE_JOM)
+    moonlight_sign = $$(SIGN)
+    equals(moonlight_sccache, 1):equals(moonlight_portable_jom, 1):isEmpty(moonlight_sign) {
+        CONFIG += no_batch
+        QMAKE_CC = sccache.exe cl.exe
+        QMAKE_CXX = sccache.exe cl.exe
+
+        # default_post.prf copies these into the release flags after this file.
+        QMAKE_CFLAGS_RELEASE_WITH_DEBUGINFO -= -Zi /Zi -ZI /ZI
+        QMAKE_CXXFLAGS_RELEASE_WITH_DEBUGINFO -= -Zi /Zi -ZI /ZI
+        QMAKE_CFLAGS -= -Zi /Zi -ZI /ZI
+        QMAKE_CXXFLAGS -= -Zi /Zi -ZI /ZI
+        QMAKE_CFLAGS_RELEASE_WITH_DEBUGINFO += /Z7
+        QMAKE_CXXFLAGS_RELEASE_WITH_DEBUGINFO += /Z7
+        # Keep force_debug_info and the unwrapped linker: /DEBUG still produces
+        # its PDB. qmake may append compiler /Fd, which does not imply /Zi.
+    }
+}

@@ -1,8 +1,13 @@
 name: Moonlight 客户端 · Windows x64 便携包
-run-name: Moonlight 客户端 · Windows x64 便携包 · ${{ github.ref_name }}
+run-name: Moonlight 客户端 · Windows x64 便携包 · ${{ inputs.compiler_cache && 'jom + sccache 实验' || 'jom' }} · ${{ github.ref_name }}
 
 on:
   workflow_dispatch:
+    inputs:
+      compiler_cache:
+        description: '试验 MSVC 对象缓存（仅未签名 x64 便携包；不缓存成品）'
+        type: boolean
+        default: false
   push:
     branches: [master]
     paths-ignore: ['docs/**', '**/*.md']
@@ -146,11 +151,42 @@ jobs:
           if errorlevel 1 exit /b %ERRORLEVEL%
           qmltestrunner -input tests\settings_localization -translation app\languages\qml_zh_CN.qm SettingsLocalization::test_compiledChinese
           if errorlevel 1 exit /b %ERRORLEVEL%
+      - name: Install and verify the experimental compiler cache
+        if: inputs.compiler_cache
+        id: compiler-cache
+        shell: pwsh
+        run: |
+          $version = 'v0.20.1'
+          $archive = "sccache-$version-x86_64-pc-windows-msvc.zip"
+          $file = Join-Path $env:RUNNER_TEMP $archive
+          Invoke-WebRequest "https://github.com/mozilla/sccache/releases/download/$version/$archive" -OutFile $file
+          if ((Get-FileHash -Algorithm SHA256 $file).Hash -ne 'ca500a01139e9af8d5f5a5e69b6a0dd941ed79ed3399a91cc35bba484fe732fa') { throw 'Unexpected sccache download hash' }
+          $dir = Join-Path $env:RUNNER_TEMP 'sccache-tool'
+          Expand-Archive -LiteralPath $file -DestinationPath $dir
+          $exe = @(Get-ChildItem $dir -Recurse -File -Filter sccache.exe)
+          if ($exe.Count -ne 1) { throw 'Expected one sccache executable' }
+          $exe[0].DirectoryName >> $env:GITHUB_PATH
+          $vs = & .\scripts\vswhere.exe -latest -property installationPath
+          $msvc = (Get-Content "$vs\VC\Auxiliary\Build\Microsoft.VCToolsVersion.default.txt" -Raw).Trim()
+          if ($msvc -notmatch '^\d+(\.\d+)+$') { throw 'Missing MSVC version' }
+          $sdk = (Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\Include" -Directory | Where-Object Name -Match '^10\.0\.\d+\.\d+$' | Sort-Object { [version]$_.Name } -Descending | Select-Object -First 1).Name
+          if (!$sdk) { throw 'Missing Windows SDK' }
+          "prefix=moonlight-obj-v1-win2022-x64-release-qt6.12.0-$msvc-$sdk-$version-${{ hashFiles('globaldefs.pri', 'patches/common-c/*.json', 'setup-deps.ps1') }}-" >> $env:GITHUB_OUTPUT
+          "SCCACHE_DIR=$env:RUNNER_TEMP\moonlight-sccache" >> $env:GITHUB_ENV
+          'SCCACHE_CACHE_SIZE=750M' >> $env:GITHUB_ENV
+      - name: Restore compiler objects (never build outputs)
+        if: inputs.compiler_cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ runner.temp }}/moonlight-sccache
+          key: ${{ steps.compiler-cache.outputs.prefix }}${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: ${{ steps.compiler-cache.outputs.prefix }}
       - name: Build unsigned Moonlight V+ x64 portable on the runner
         shell: cmd
         env:
           JOM_MAX_CPUS: '2'
           MOONLIGHT_KANADE_PORTABLE_JOM: '1'
+          MOONLIGHT_SCCACHE: ${{ inputs.compiler_cache && '1' || '0' }}
           MOONLIGHT_CI_BUILD: '1'
         run: |
           set ML_SYMBOL_STORE=
@@ -158,6 +194,26 @@ jobs:
           set SIGN=
           call scripts\build-arch.bat release x64
           if errorlevel 1 exit /b %ERRORLEVEL%
+      - name: Audit generated compiler commands and capture cache statistics
+        if: inputs.compiler_cache
+        shell: pwsh
+        run: |
+          python -B scripts/ci/audit_msvc_cache.py build/build-x64-release
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $pdb = Get-Item -LiteralPath 'build/symbols-x64-release/Moonlight.pdb' -ErrorAction Stop
+          if (!$pdb.Length) { throw 'Missing Moonlight linker debug symbols' }
+          $stats = sccache --show-stats --stats-format json | ConvertFrom-Json
+          if ($LASTEXITCODE -ne 0 -or !($stats.stats.requests_executed -gt 0)) { throw 'No cacheable compiler requests executed' }
+          sccache --show-stats | Tee-Object -FilePath $env:GITHUB_STEP_SUMMARY -Append
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          sccache --stop-server
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Save validated compiler objects on master only
+        if: inputs.compiler_cache && github.ref == 'refs/heads/master'
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ runner.temp }}/moonlight-sccache
+          key: ${{ steps.compiler-cache.outputs.prefix }}${{ github.run_id }}-${{ github.run_attempt }}
       - name: Record portable provenance
         shell: pwsh
         run: |
@@ -180,6 +236,7 @@ jobs:
             common_c_patch_sha256 = (Get-FileHash -Algorithm SHA256 -LiteralPath 'patches/common-c/0001-managed-port-policy.patch').Hash
             run_id = $env:GITHUB_RUN_ID
             run_attempt = $env:GITHUB_RUN_ATTEMPT
+            compiler_cache_experiment = '${{ inputs.compiler_cache && '1' || '0' }}' -eq '1'
             version = $env:CI_VERSION
             file = $zip[0].Name
             sha256 = $hash
