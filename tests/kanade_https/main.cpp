@@ -769,8 +769,8 @@ void KanadeHttpsTest::controllerRequiresExactHttpConsent()
     server.approveDeviceGrant();
     controller.startBrowserLogin(origin, origin);
     QVERIFY(waitUntil([&]() { return !controller.busy(); }, 30000));
-    QVERIFY(controller.authenticated());
     QCOMPARE(server.requestCountFor(QByteArrayLiteral("POST"), QStringLiteral("/v1/device-grants")), 1);
+    QVERIFY2(controller.authenticated(), qPrintable(controller.errorCode()));
     QCOMPARE(server.requestCountFor(QByteArrayLiteral("POST"), QStringLiteral("/v1/auth/login")), 0);
     QCOMPARE(other.requestCount(), 0);
 }

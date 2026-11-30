@@ -195,6 +195,8 @@ void MockKanadeServer::readFrom(QSslSocket* socket, const std::shared_ptr<QByteA
         const QByteArray line = lines.at(i).trimmed();
         if (line.toLower().startsWith("authorization:")) {
             request.authorization = line.mid(line.indexOf(':') + 1).trimmed();
+        } else if (line.toLower().startsWith("content-type:")) {
+            request.contentType = line.mid(line.indexOf(':') + 1).trimmed();
         }
     }
     const QByteArray body = buffer->mid(headerEnd + 4, contentLength);
@@ -270,10 +272,23 @@ MockKanadeServer::Reply MockKanadeServer::dispatch(const Request& request)
         return reply;
     }
     if (request.method == QByteArrayLiteral("POST") && request.path == QLatin1String("/v1/device-grants")) {
+        // The service accepts an optional printable label, not a fixed product
+        // name. This client always sends a nonempty machine label or fallback.
+        const auto label = request.body.value(QStringLiteral("label"));
+        const QString name = label.toString();
+        const auto publicKey = request.body.value(QStringLiteral("public_key")).toString().toLatin1();
+        const auto rawKey = b64decode(publicKey);
         if (!request.authorization.isEmpty() || request.body.value(QStringLiteral("role")) != QStringLiteral("client")
-            || request.body.value(QStringLiteral("label")) != QStringLiteral("Moonlight"))
+            || request.contentType.split(';').first().trimmed().toLower() != QByteArrayLiteral("application/json")
+            || request.body.size() != 3 || !label.isString() || name.isEmpty() || name.size() > 64
+            || name.trimmed() != name || rawKey.size() != 32 || rawKey.toBase64() != publicKey)
             return errorReply(422, QStringLiteral("invalid_request"));
-        m_deviceGrantPublicKey = request.body.value(QStringLiteral("public_key")).toString().toLatin1();
+        for (const QChar ch : name) {
+            if (!ch.isLetterOrNumber() && ch != QLatin1Char('-') && ch != QLatin1Char('_')
+                && ch != QLatin1Char('.') && ch != QLatin1Char(' '))
+                return errorReply(422, QStringLiteral("invalid_request"));
+        }
+        m_deviceGrantPublicKey = publicKey;
         Reply reply;
         reply.status = 201;
         reply.json = {{QStringLiteral("user_code"), QStringLiteral("ABCDEF0123456789")},
