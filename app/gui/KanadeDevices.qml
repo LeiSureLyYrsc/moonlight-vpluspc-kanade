@@ -576,6 +576,14 @@ FocusScope {
 
     // ---- 操作 ----
 
+    // The controller's authenticated origin is already canonical and passed
+    // the native HTTP consent gate. Never open text from the address field.
+    function openPortal() {
+        if (!KanadeController.authenticated || !KanadeController.origin)
+            return
+        portalOpenError.visible = !Qt.openUrlExternally(KanadeController.origin + "/")
+    }
+
     function submitLogin() {
         if (KanadeController.busy) {
             return
@@ -1177,6 +1185,31 @@ FocusScope {
                         font.family: Theme.fontSans
                         font.pointSize: Theme.fontBody
                         wrapMode: Text.Wrap
+                    }
+
+                    HardButton {
+                        text: qsTr("Open Kanade portal")
+                        onClicked: page.openPortal()
+                        Keys.onReturnPressed: clicked()
+                        Keys.onEnterPressed: clicked()
+                    }
+
+                    Text {
+                        width: parent.width
+                        text: qsTr("Opens this service in your browser. Browser sign-in is separate from Moonlight sign-in and Sunshine PIN pairing.")
+                        wrapMode: Text.WordWrap
+                        color: Theme.textFaint
+                        font.family: Theme.fontSans
+                    }
+
+                    Text {
+                        id: portalOpenError
+                        visible: false
+                        width: parent.width
+                        text: qsTr("Could not open the browser. Open the service address shown above instead.")
+                        wrapMode: Text.WordWrap
+                        color: Theme.danger
+                        font.family: Theme.fontSans
                     }
                 }
             }

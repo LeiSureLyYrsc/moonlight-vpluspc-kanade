@@ -4525,6 +4525,18 @@
         <translation>已登录 %1</translation>
     </message>
     <message>
+        <source>Open Kanade portal</source>
+        <translation>打开 Kanade 门户</translation>
+    </message>
+    <message>
+        <source>Opens this service in your browser. Browser sign-in is separate from Moonlight sign-in and Sunshine PIN pairing.</source>
+        <translation>在浏览器中打开当前服务。网页登录、Moonlight 登录和 Sunshine PIN 配对是三个独立的步骤。</translation>
+    </message>
+    <message>
+        <source>Could not open the browser. Open the service address shown above instead.</source>
+        <translation>无法打开浏览器。请在浏览器中打开上方显示的服务地址。</translation>
+    </message>
+    <message>
         <source>Sign in to add and manage online devices. This does not change how local network devices work.</source>
         <translation>登录后可添加和管理在线设备。这不影响局域网设备的现有用法。</translation>
     </message>
