@@ -92,7 +92,7 @@ void testNormalizeOriginRejectsEverythingElse()
         "",
         "   ",
         "kanade.example.test",              // relative
-        "http://kanade.example.test",      // plaintext
+        "http:kanade.example.test",        // missing authority
         "ftp://kanade.example.test",       // wrong scheme
         "wss://kanade.example.test",       // wrong scheme (no WS here)
         "https://",                        // no host
@@ -126,8 +126,9 @@ void testNormalizeOriginRejectsEverythingElse()
     }
 
     // An http -> https "upgrade" is never performed silently.
-    check(!KanadeApi::normalizeOrigin(QStringLiteral("http://kanade.example.test"), out),
-          "http is rejected, not upgraded");
+    check(KanadeApi::normalizeOrigin(QStringLiteral("http://kanade.example.test:443"), out)
+              && out.toString() == QStringLiteral("http://kanade.example.test:443"),
+          "explicit HTTP and non-default port preserved");
 }
 
 void testControllerIsClosedWhenStorageIsNotProven()
@@ -297,8 +298,8 @@ void testRuntimeManifestShapeIsStrict()
           ":443 stripped");
     check(!canonicalHttpsOrigin(QStringLiteral("https://Kanade.example"), &canonical),
           "mixed-case host is not silently normalized");
-    check(!canonicalHttpsOrigin(QStringLiteral("http://kanade.example"), &canonical),
-          "plaintext refused");
+    check(canonicalHttpsOrigin(QStringLiteral("http://kanade.example:80"), &canonical)
+              && canonical == QStringLiteral("http://kanade.example"), "HTTP default port stripped");
     check(!canonicalHttpsOrigin(QStringLiteral("https://kanade.example/"), &canonical),
           "trailing slash refused (this contract has no path)");
     check(!canonicalHttpsOrigin(QStringLiteral("https://kanade.example?x=1"), &canonical),

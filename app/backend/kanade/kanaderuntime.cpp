@@ -730,17 +730,19 @@ bool canonicalHttpsOrigin(const QString& text, QString* canonicalOut)
         return false; // surrounding whitespace is never silently normalized
     }
     const QString lower = text.toLower();
-    if (!lower.startsWith(QLatin1String("https://"))) {
+    const bool http = lower.startsWith(QLatin1String("http://"));
+    if (!http && !lower.startsWith(QLatin1String("https://"))) {
         return false;
     }
-    const QString authority = text.mid(8);
+    const QString authority = text.mid(http ? 7 : 8);
     if (authority.isEmpty() || authority.contains(QLatin1Char('/'))
         || authority.contains(QLatin1Char('?')) || authority.contains(QLatin1Char('#'))
         || authority.contains(QLatin1Char('@')) || authority.contains(QLatin1Char(' '))) {
         return false;
     }
     QString host = authority;
-    int port = 443;
+    const int defaultPort = http ? 80 : 443;
+    int port = defaultPort;
     const int colon = authority.lastIndexOf(QLatin1Char(':'));
     if (colon >= 0) {
         host = authority.left(colon);
@@ -765,8 +767,8 @@ bool canonicalHttpsOrigin(const QString& text, QString* canonicalOut)
     if (host != host.toLower() || !isOriginHost(host)) {
         return false;
     }
-    QString canonical = QStringLiteral("https://") + host;
-    if (port != 443) {
+    QString canonical = lower.left(http ? 7 : 8) + host;
+    if (port != defaultPort) {
         canonical += QLatin1Char(':') + QString::number(port);
     }
     if (canonicalOut != nullptr) {

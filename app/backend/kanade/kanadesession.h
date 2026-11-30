@@ -91,7 +91,7 @@
 //     lease_expired, host-closed snapshot) stops the client locally at once.
 //   * The access token is memory-only, attached by the transport as a Bearer
 //     credential, and never logged by this module.
-//   * HTTPS only: start() refuses any non-https or non-canonical origin.  The
+//   * HTTP(S) only: the controller gates HTTP login on explicit consent. The
 //     transport must not follow redirects and must not relax TLS verification.
 //
 // Explicit non-goals (do not "fix" these here):

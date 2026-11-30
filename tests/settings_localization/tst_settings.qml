@@ -48,6 +48,9 @@ TestCase {
 
     function test_compiledChinese() {
         compare(qsTranslate("KanadeDevices", "Online devices"), "在线设备")
+        var endpoint = "http://example.test:8080"
+        compare(qsTranslate("KanadeDevices", "Sign in over unencrypted HTTP?\n\n%1\n\nSomeone on the network could intercept your password and session token. Use HTTPS if possible.").arg(endpoint),
+                "要通过未加密的 HTTP 登录吗？\n\n" + endpoint + "\n\n网络中的其他人可能会截获你的密码和会话令牌。请尽量使用 HTTPS。")
         compare(qsTranslate("KanadeDevices", "Online sessions do not send microphone audio. Your LAN microphone setting stays unchanged."),
                 "在线会话不传输麦克风声音，不影响局域网的麦克风设置。")
         compare(qsTranslate("SettingsView", "Settings"), "设置")

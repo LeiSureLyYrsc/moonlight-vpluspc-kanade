@@ -251,7 +251,10 @@ private slots:
         Harness h;
 
         // Bad values are refused and change nothing.
-        QVERIFY(!h.session.setServerOrigin(QUrl(QStringLiteral("http://kanade.example"))));
+        QVERIFY(h.session.setServerOrigin(QUrl(QStringLiteral("http://kanade.example:443"))));
+        QCOMPARE(h.session.origin(), QStringLiteral("http://kanade.example:443"));
+        QVERIFY(h.session.setServerOrigin(QUrl(kOrigin)));
+        QVERIFY(!h.session.setServerOrigin(QUrl(QStringLiteral("ftp://kanade.example"))));
         QVERIFY(!h.session.setServerOrigin(QUrl(QStringLiteral("https://kanade.example/v1"))));
         QVERIFY(!h.session.setInstallationId(kClientInst.toUpper()));
         QVERIFY(!h.session.setAccessToken(QString()));

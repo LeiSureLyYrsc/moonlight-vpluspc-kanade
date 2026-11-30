@@ -525,6 +525,9 @@ void KanadeIdentityWin32Test::scopeIsolationByOrigin()
 
     // Another origin and another port are different scopes: no leak across.
     Kanade::InstallationIdentity foreign;
+    QUrl plain = serviceOrigin();
+    plain.setScheme(QStringLiteral("http"));
+    QCOMPARE(store.loadResult(plain, kUserId, foreign), Kanade::IdentityStore::LoadResult::NotFound);
     QCOMPARE(store.loadResult(otherOrigin(), kUserId, foreign),
              Kanade::IdentityStore::LoadResult::NotFound);
     QCOMPARE(store.loadResult(portOrigin(), kUserId, foreign),

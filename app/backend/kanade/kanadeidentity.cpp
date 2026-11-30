@@ -218,7 +218,7 @@ QByteArray ed25519Sign(const QByteArray& seed, const QByteArray& message)
 
 bool canonicalOrigin(const QUrl& url, QString& out)
 {
-    if (!url.isValid() || url.scheme().compare(QStringLiteral("https"), Qt::CaseInsensitive) != 0) {
+    if (!url.isValid() || (url.scheme() != QLatin1String("https") && url.scheme() != QLatin1String("http"))) {
         return false;
     }
     if (!url.userInfo().isEmpty() || !url.query().isEmpty() || !url.fragment().isEmpty()) {
@@ -240,8 +240,8 @@ bool canonicalOrigin(const QUrl& url, QString& out)
     if (ace.isEmpty()) {
         return false;
     }
-    out = QStringLiteral("https://") + ace;
-    if (rawPort != -1 && rawPort != 443) {
+    out = url.scheme() + QStringLiteral("://") + ace;
+    if (rawPort != -1 && rawPort != (url.scheme() == QLatin1String("http") ? 80 : 443)) {
         out += QStringLiteral(":%1").arg(rawPort);
     }
     return true;
@@ -549,7 +549,7 @@ QByteArray signRegistration(const QUrl& origin,
 {
     QString originCanon;
     if (!canonicalOrigin(origin, originCanon)) {
-        return QByteArray(); // enrollment is only ever bound to an HTTPS origin
+        return QByteArray(); // enrollment requires a valid service origin
     }
     return signChallenge(userId, identity, challenge, &buildEnrollmentMessage, "enrollment");
 }

@@ -4533,8 +4533,20 @@
         <translation>服务地址</translation>
     </message>
     <message>
-        <source>Enter the full HTTPS address of the service, e.g. https://kanade.example.com</source>
-        <translation>请输入服务的完整 HTTPS 地址，例如 https://kanade.example.com</translation>
+        <source>Enter the full service address, starting with https:// or http://.</source>
+        <translation>请输入完整的服务地址，以 https:// 或 http:// 开头。</translation>
+    </message>
+    <message>
+        <source>Sign in over unencrypted HTTP?
+
+%1
+
+Someone on the network could intercept your password and session token. Use HTTPS if possible.</source>
+        <translation>要通过未加密的 HTTP 登录吗？
+
+%1
+
+网络中的其他人可能会截获你的密码和会话令牌。请尽量使用 HTTPS。</translation>
     </message>
     <message>
         <source>Login</source>

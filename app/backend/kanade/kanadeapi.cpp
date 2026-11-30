@@ -72,7 +72,7 @@ bool KanadeApi::normalizeOrigin(const QString& serviceUrl, QUrl& originOut)
     const QUrl url(input, QUrl::StrictMode);
     if (!url.isValid() || url.isRelative())
         return false;
-    if (url.scheme().compare(QStringLiteral("https"), Qt::CaseInsensitive) != 0)
+    if (url.scheme() != QLatin1String("https") && url.scheme() != QLatin1String("http"))
         return false;
     if (url.host().isEmpty())
         return false;
@@ -101,9 +101,9 @@ bool KanadeApi::normalizeOrigin(const QString& serviceUrl, QUrl& originOut)
         return false;
 
     QUrl origin;
-    origin.setScheme(QStringLiteral("https"));
+    origin.setScheme(url.scheme());
     origin.setHost(url.host().toLower());
-    if (url.port() > 0 && url.port() != 443)
+    if (url.port() > 0 && url.port() != (url.scheme() == QLatin1String("http") ? 80 : 443))
         origin.setPort(url.port());
     if (!origin.isValid() || origin.host().isEmpty())
         return false;
@@ -307,7 +307,7 @@ void KanadeApi::sendRequest(const QByteArray& method, const QString& path,
         deliver(completion, early);
         return;
     }
-    if (!m_origin.isValid() || m_origin.scheme() != QLatin1String("https")) {
+    if (!m_origin.isValid() || (m_origin.scheme() != QLatin1String("https") && m_origin.scheme() != QLatin1String("http"))) {
         early.kind = ErrorKind::InvalidOrigin;
         deliver(completion, early);
         return;

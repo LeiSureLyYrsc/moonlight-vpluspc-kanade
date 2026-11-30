@@ -215,6 +215,7 @@ private slots:
     // KanadeController over the same real HTTPS mock.
     void controllerRejectsUntrustedCertificate();
     void controllerMapsRedirectToOriginMismatch();
+    void controllerRequiresExactHttpConsent();
     void controllerRunsFullDeviceSessionAndPasswordPairing();
     void controllerReusesPersistedIdentityAndConfirmsPairing();
     void controllerDropsLateLoginReplyAfterLogout();
@@ -734,6 +735,33 @@ void KanadeHttpsTest::controllerRejectsUntrustedCertificate()
     // file, was ever created.
     QCOMPARE(server.requestCount(), 0);
     QVERIFY(!QDir(root.path()).exists());
+}
+
+void KanadeHttpsTest::controllerRequiresExactHttpConsent()
+{
+    MockKanadeServer server, other;
+    QVERIFY(server.listenPlain());
+    QVERIFY(other.listenPlain());
+    ScratchRoot root(m_approvedRoot, QStringLiteral("kanade-http-consent"));
+    QVERIFY(root.valid());
+    KanadeController controller(root.path());
+    QVERIFY(controller.supported());
+    const QString origin = server.origin().toString();
+    controller.login(origin, kAccountLogin, kPassword);
+    QCOMPARE(controller.errorCode(), QStringLiteral("insecure_origin"));
+    controller.loginWithHttpConsent(origin, kAccountLogin, kPassword, other.origin().toString());
+    QCOMPARE(controller.errorCode(), QStringLiteral("insecure_origin"));
+    QVERIFY(!controller.busy());
+    QCoreApplication::processEvents();
+    QCOMPARE(server.requestCount(), 0);
+    QCOMPARE(other.requestCount(), 0);
+    QVERIFY(!QDir(root.path()).exists());
+    controller.loginWithHttpConsent(origin, kAccountLogin, kPassword, origin);
+    QVERIFY(waitUntil([&]() { return !controller.busy(); }, 30000));
+    QVERIFY(controller.authenticated());
+    QCOMPARE(server.requestCountFor(QByteArrayLiteral("POST"), QStringLiteral("/v1/auth/login")), 1);
+    QCOMPARE(server.enrollmentsCreated(), 1);
+    QCOMPARE(other.requestCount(), 0);
 }
 
 void KanadeHttpsTest::controllerMapsRedirectToOriginMismatch()

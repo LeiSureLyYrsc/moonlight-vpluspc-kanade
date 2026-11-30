@@ -218,6 +218,8 @@ public:
     // Any previous session (including a different origin) is ended first.
     Q_INVOKABLE void login(const QString& serviceUrl, const QString& login,
                            const QString& password);
+    Q_INVOKABLE void loginWithHttpConsent(const QString& serviceUrl, const QString& login,
+                                          const QString& password, const QString& confirmedOrigin);
 
     // Local-first sign-out: ends this session immediately, then makes one
     // best-effort remote logout of the family it held.  The sealed installation

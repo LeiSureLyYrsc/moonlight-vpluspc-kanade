@@ -65,6 +65,8 @@ private slots:
         };
         const Case cases[] = {
             { "https://kanade.example", "https://kanade.example" },
+            { "http://kanade.example:80", "http://kanade.example" },
+            { "http://kanade.example:443", "http://kanade.example:443" },
             { "HTTPS://KANADE.EXAMPLE", "https://kanade.example" },
             { "https://kanade.example/", "https://kanade.example" },
             { "https://kanade.example:443", "https://kanade.example" },
@@ -90,7 +92,7 @@ private slots:
         };
         const Case cases[] = {
             { "", ValidationReason::OriginEmpty },
-            { "http://kanade.example", ValidationReason::OriginSchemeNotHttps },
+            { "ftp://kanade.example", ValidationReason::OriginSchemeNotHttps },
             { "https:/kanade.example", ValidationReason::OriginSchemeNotHttps },
             { "https://", ValidationReason::OriginHostInvalid },
             { " https://kanade.example", ValidationReason::OriginNotCanonical },
@@ -285,8 +287,8 @@ private slots:
             ValidationReason reason;
         };
         const Mutation mutations[] = {
-            { "http origin", [](ManagedEndpointSpec& s) {
-                  s.apiOrigin = QStringLiteral("http://kanade.example"); },
+            { "unsupported origin", [](ManagedEndpointSpec& s) {
+                  s.apiOrigin = QStringLiteral("ftp://kanade.example"); },
               ValidationReason::OriginSchemeNotHttps },
             { "origin path", [](ManagedEndpointSpec& s) {
                   s.apiOrigin = QStringLiteral("https://kanade.example/api"); },

@@ -587,11 +587,21 @@ FocusScope {
         if (url === "" || user === "" || secret === "") {
             return
         }
-        if (!/^https:\/\/.+/i.test(url)) {
+        if (!/^https?:\/\/.+/i.test(url)) {
             urlError.visible = true
             return
         }
         urlError.visible = false
+
+        if (/^http:\/\//i.test(url)) {
+            httpConsentDialog.endpoint = url
+            httpConsentDialog.open()
+            return
+        }
+        sendLogin(url, user, secret, "")
+    }
+
+    function sendLogin(url, user, secret, confirmedOrigin) {
 
         // 换服务地址：先明确退出当前 origin，再登录新地址。
         // 不带着旧 origin 的会话去撞新服务。
@@ -603,7 +613,11 @@ FocusScope {
         // 密码只作为参数交给控制器，提交后立刻从输入框清掉 ——
         // 无论成功失败，界面上都不留残留。
         passwordField.text = ""
-        KanadeController.login(url, user, secret)
+        if (confirmedOrigin !== "") {
+            KanadeController.loginWithHttpConsent(url, user, secret, confirmedOrigin)
+        } else {
+            KanadeController.login(url, user, secret)
+        }
     }
 
     // 登录还没回来时的退路：退出既取消这次登录，也清掉内存凭据和密码框。
@@ -1002,7 +1016,7 @@ FocusScope {
                             id: urlError
                             visible: false
                             width: parent.width
-                            text: qsTr("Enter the full HTTPS address of the service, e.g. https://kanade.example.com")
+                            text: qsTr("Enter the full service address, starting with https:// or http://.")
                             color: Theme.danger
                             font.family: Theme.fontSans
                             font.pointSize: Theme.fontBody
@@ -1973,6 +1987,23 @@ FocusScope {
                 font.pointSize: Theme.fontBody
                 wrapMode: Text.Wrap
             }
+        }
+    }
+
+    NavigableMessageDialog {
+        id: httpConsentDialog
+        property string endpoint: ""
+        standardButtons: Dialog.Ok | Dialog.Cancel
+        textFormat: Text.PlainText
+        text: qsTr("Sign in over unencrypted HTTP?\n\n%1\n\nSomeone on the network could intercept your password and session token. Use HTTPS if possible.").arg(endpoint)
+        onAccepted: {
+            if (!KanadeController.busy && endpoint !== "" && urlField.text.trim() === endpoint && loginField.text !== "" && passwordField.text !== "") {
+                page.sendLogin(endpoint, loginField.text, passwordField.text, endpoint)
+            }
+        }
+        onClosed: {
+            endpoint = ""
+            passwordField.text = ""
         }
     }
 

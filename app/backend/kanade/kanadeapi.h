@@ -20,11 +20,8 @@ class QTimer;
 // Low-level JSON client for the Kanade control plane (P1 client lane).
 //
 // Transport hardening (plan section 3.4 -- never weakened here):
-//   * Strict HTTPS only. normalizeOrigin() is the single funnel that turns a
-//     user-supplied service URL into a canonical origin (scheme "https",
-//     lowercase host, no credentials, no path/query/fragment); anything else
-//     is rejected before any network activity. Non-https schemes are never
-//     "upgraded" implicitly.
+//   * Explicit HTTP(S) origins only. The controller requires per-login consent
+//     before selecting HTTP. Neither scheme is upgraded or downgraded.
 //   * Redirects are never followed (manual redirect policy); a 3xx surfaces
 //     as ErrorKind::Redirect.
 //   * No cookies: the QNetworkAccessManager has no cookie jar and every
@@ -95,7 +92,7 @@ public:
     explicit KanadeApi(QObject* parent = nullptr);
     ~KanadeApi() override;
 
-    // Strict HTTPS origin validation. Accepts only an explicit https:// URL
+    // Origin syntax validation only. Accepts an explicit HTTP(S) URL
     // with a host, no credentials, no path beyond "/", and no query/fragment.
     // On success originOut is the canonical origin used for all requests
     // (default port stripped, host lowercased). Returns false for everything

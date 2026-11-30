@@ -114,7 +114,7 @@ quint64 KanadeApiTransport::send(const KanadeHttpRequest& request)
     // generation can never send this installation's credential to a new
     // service.
     const QUrl requested(request.origin);
-    if (!requested.isValid() || requested.scheme() != QLatin1String("https")
+    if (!requested.isValid() || (requested.scheme() != QLatin1String("https") && requested.scheme() != QLatin1String("http"))
         || !request.path.startsWith(QLatin1String("/v1/")) || requested != m_api->origin()) {
         return refuse();
     }

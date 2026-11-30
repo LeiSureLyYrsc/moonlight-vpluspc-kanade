@@ -321,14 +321,12 @@ ValidationResult ManagedEndpointContext::validateApiOrigin(const QString& text,
         || text.contains(QLatin1Char('\\'))) {
         return fail(ValidationReason::OriginNotCanonical, "origin is not a literal spelling");
     }
-    if (text.size() < 8 || text.left(5).compare(QStringLiteral("https"), Qt::CaseInsensitive) != 0) {
-        return fail(ValidationReason::OriginSchemeNotHttps, "origin scheme is not https");
-    }
-    if (text.mid(5, 3) != QStringLiteral("://")) {
-        return fail(ValidationReason::OriginSchemeNotHttps, "origin has no https authority");
+    const bool http = text.startsWith(QLatin1String("http://"), Qt::CaseInsensitive);
+    if (!http && !text.startsWith(QLatin1String("https://"), Qt::CaseInsensitive)) {
+        return fail(ValidationReason::OriginSchemeNotHttps, "origin must specify HTTP or HTTPS");
     }
 
-    const QString rest = text.mid(8);
+    const QString rest = text.mid(http ? 7 : 8);
     const int cut = authorityEnd(rest);
     const QString authority = cut < 0 ? rest : rest.left(cut);
     const QString tail = cut < 0 ? QString() : rest.mid(cut);
@@ -370,8 +368,8 @@ ValidationResult ManagedEndpointContext::validateApiOrigin(const QString& text,
     }
 
     if (canonicalOut) {
-        QString canonical = QStringLiteral("https://") + host;
-        if (hadPort && port != 443) {
+        QString canonical = (http ? QStringLiteral("http://") : QStringLiteral("https://")) + host;
+        if (hadPort && port != (http ? 80 : 443)) {
             canonical += QLatin1Char(':');
             canonical += QString::number(port);
         }

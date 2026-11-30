@@ -77,7 +77,7 @@ bool MockKanadeServer::listenTls(const TestPki::Identity& identity, QString* err
 QUrl MockKanadeServer::origin() const
 {
     QUrl url;
-    url.setScheme(QStringLiteral("https"));
+    url.setScheme(m_plain ? QStringLiteral("http") : QStringLiteral("https"));
     url.setHost(QStringLiteral("127.0.0.1"));
     url.setPort(serverPort());
     return url;
@@ -86,6 +86,12 @@ QUrl MockKanadeServer::origin() const
 quint16 MockKanadeServer::port() const
 {
     return serverPort();
+}
+
+bool MockKanadeServer::listenPlain()
+{
+    m_plain = true;
+    return listen(QHostAddress::LocalHost, 0);
 }
 
 int MockKanadeServer::requestCountFor(const QByteArray& method, const QString& path) const
@@ -145,7 +151,8 @@ void MockKanadeServer::incomingConnection(qintptr descriptor)
             readFrom(socket, buffer, handled);
         }
     });
-    socket->startServerEncryption();
+    if (!m_plain)
+        socket->startServerEncryption();
 }
 
 void MockKanadeServer::readFrom(QSslSocket* socket, const std::shared_ptr<QByteArray>& buffer,

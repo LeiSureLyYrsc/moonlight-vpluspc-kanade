@@ -330,6 +330,12 @@ void KanadeController::endSession(bool remoteBestEffort)
 void KanadeController::login(const QString& serviceUrl, const QString& login,
                              const QString& password)
 {
+    loginWithHttpConsent(serviceUrl, login, password, QString());
+}
+
+void KanadeController::loginWithHttpConsent(const QString& serviceUrl, const QString& login,
+                                            const QString& password, const QString& confirmedOrigin)
+{
     // Emit BEFORE any validation: an invalid service URL or empty field would
     // otherwise skip the one thing that must happen before a password can ever
     // exist.  Idempotent at the receiver (sticky per-process flag).
@@ -352,8 +358,15 @@ void KanadeController::login(const QString& serviceUrl, const QString& login,
         return;
     }
 
-    // Switching services (or accounts) ends the previous session first: no
-    // token, device row or pending request crosses an origin or account change.
+    // No network or identity operation is allowed before this one-shot check.
+    if (origin.scheme() == QLatin1String("http") || !confirmedOrigin.isEmpty()) {
+        QUrl confirmed;
+        if (!KanadeApi::normalizeOrigin(confirmedOrigin, confirmed) || confirmed != origin) {
+            setErrorCode(QStringLiteral("insecure_origin"));
+            return;
+        }
+    }
+    // No token, device row or pending request crosses an origin or account change.
     endSession(/*remoteBestEffort=*/true);
     setErrorCode(QString());
 

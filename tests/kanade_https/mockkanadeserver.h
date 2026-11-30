@@ -47,6 +47,7 @@ public:
     // not request a client certificate (the client has none); that does not
     // relax the CLIENT's verification, which stays enabled.
     bool listenTls(const TestPki::Identity& identity, QString* error);
+    bool listenPlain();
 
     QUrl origin() const;
     quint16 port() const;
@@ -95,6 +96,7 @@ protected:
     void incomingConnection(qintptr descriptor) override;
 
 private:
+    bool m_plain = false;
     struct Reply {
         int status = 200;
         QJsonObject json;
