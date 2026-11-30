@@ -38,6 +38,7 @@ public:
         QByteArray method;
         QString path;
         QByteArray authorization;
+        QByteArray contentType;
         QJsonObject body;
     };
 
