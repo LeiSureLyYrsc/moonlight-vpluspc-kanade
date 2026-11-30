@@ -1,15 +1,19 @@
-# Optional MSVC compiler cache experiment
+# MSVC compiler cache for the unsigned portable build
+
+The Kanade validation workflow enables the cache on pushes to `master` and
+manual runs by default. Dispatch with `compiler_cache=false` to skip all cache
+steps and compiler wrapping while still building with `jom -j2`.
 
 For the unsigned Kanade Windows x64 package only, set both
 `MOONLIGHT_KANADE_PORTABLE_JOM=1` and `MOONLIGHT_SCCACHE=1` in the environment
 of `scripts\build-arch.bat release x64`, with `SIGN` unset. Put the real
 `sccache.exe` on `PATH`; `cl.exe`, `link.exe`, and `lib.exe` come from the
 existing Visual Studio environment. Leave `CL` and `_CL_` unset so they cannot
-inject compiler flags invisibly. Do not set the experiment flag for signed
+inject compiler flags invisibly. Do not set the cache flag for signed
 packaging or other build jobs. Unset it (or use any value other than `1`),
 and regenerate the makefiles from a clean build directory, to revert.
 
-From the `moonlight-qt` root, audit the experiment's generated files after
+From the `moonlight-qt` root, audit the cache-enabled build's generated files after
 jom has generated the child release makefiles:
 
 ```text
@@ -28,7 +32,7 @@ copies the release-with-debuginfo flags after project evaluation. Its
 honors `no_batch` and appends `/Fd` later when `debug_info` is enabled.
 Keep that bookkeeping and the linker's default output PDB: `/Fd` on a `/Z7`
 compile does not turn on `/Zi`, and the [sccache MSVC parser](https://github.com/mozilla/sccache/blob/main/src/compiler/msvc.rs)
-only tracks that compiler PDB as an output with `/Zi` or `/ZI`. The experiment
+only tracks that compiler PDB as an output with `/Zi` or `/ZI`. The cache-enabled build
 does not produce the baseline compiler PDBs (including those for static
 libraries). [Microsoft's `/Z7` and `/DEBUG` documentation](https://learn.microsoft.com/en-us/cpp/build/reference/z7-zi-zi-debug-information-format)
 explains embedded compiler debug info and production of the final linker PDB.

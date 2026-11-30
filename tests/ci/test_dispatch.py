@@ -25,10 +25,27 @@ class DispatchTests(unittest.TestCase):
         steps = daily['jobs']['windows']['steps']
         uploads = [step for job in daily['jobs'].values() for step in job['steps']
                    if step.get('uses', '').startswith('actions/upload-artifact@')]
-        self.assertEqual(uploads, [steps[-1]])
-        self.assertEqual(steps[-1]['with']['name'],
+        self.assertEqual(len(uploads), 1)
+        upload = uploads[0]
+        self.assertIn(upload, steps)
+        index = steps.index(upload)
+        self.assertGreater(index, 0)
+        self.assertNotIn('if', upload)
+        self.assertEqual(upload['with']['name'],
                          'moonlight-vplus-kanade-windows-x64-${{ github.sha }}')
-        self.assertIn('source_sha = $env:GITHUB_SHA', steps[-2]['run'])
+        validation = steps[index - 1]
+        self.assertNotIn('if', validation)
+        self.assertIn('Package does not contain the portable executable and marker', validation['run'])
+        self.assertIn('source_sha = $env:GITHUB_SHA', validation['run'])
+        self.assertLessEqual(len(steps[index + 1:]), 1)
+        for step in steps[index + 1:]:
+            self.assertEqual(step.get('uses'), 'actions/cache/save@v4')
+            self.assertNotIn('run', step)
+            self.assertEqual(step.get('if'),
+                             "(github.event_name == 'push' || inputs.compiler_cache) && "
+                             "github.ref == 'refs/heads/master' && "
+                             "steps.restore-compiler-cache.outputs.cache-hit != 'true'")
+            self.assertEqual(step['with']['path'], '${{ runner.temp }}/moonlight-sccache')
 
     def test_kanade_portable_build_pins_checked_in_jom(self):
         flag = 'MOONLIGHT_KANADE_PORTABLE_JOM'

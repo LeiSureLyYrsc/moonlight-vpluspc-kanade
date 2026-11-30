@@ -10,4 +10,4 @@ Windows 便携包仍会核对底层依赖版本和补丁，执行身份验证、
 
 工作流文件名没有改：已有脚本可以继续用 `gh workflow run kanade-validation.yml --ref master`。下载和首次连接步骤见[中文首页](../../README.md)。
 
-**编译缓存试跑：** 日常 Windows 便携包固定用仓库内的 `jom.exe -j2`。手动运行时可勾选 `compiler_cache`（或加 `-f compiler_cache=true`），在同一套测试和打包流程下试用 MSVC `sccache`。首次运行填充缓存，第二次对同一提交运行才适合测热缓存；比较运行摘要的命中数、日志中 `Kanade compile/link` 起止时间，以及整个打包步骤耗时。只缓存编译对象，主线成功构建才保存；EXE、PDB、安装包和设备身份均不作为缓存恢复。实验不改变签名发布流程，关闭选项即恢复普通构建。
+**编译缓存：** 未签名 Windows 便携包固定使用仓库内的 `jom.exe -j2`。推送到 `master` 或手动运行时默认启用 MSVC `sccache`；手动取消勾选 `compiler_cache`（或加 `-f compiler_cache=false`）即可跳过缓存安装、恢复、编译器包装、缓存审计和保存，原有测试与打包不变。测热缓存时可对同一提交再运行一次，比较运行摘要的命中数、日志中 `Kanade compile/link` 起止时间以及整个打包步骤耗时。只缓存编译对象；仅 `master` 在便携包验证及上传成功后保存缓存，精确命中时不重复保存。EXE、PDB、安装包和设备身份均不作为缓存恢复。签名发布流程不受影响。
