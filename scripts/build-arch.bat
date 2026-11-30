@@ -171,7 +171,19 @@ pushd %BUILD_FOLDER%
 if !ERRORLEVEL! NEQ 0 goto Error
 popd
 
-rem Locate jom.exe or fall back to nmake.exe
+rem The Kanade portable workflow pins the checked-in driver and job count.
+set "KANADE_JOM="
+if "%MOONLIGHT_KANADE_PORTABLE_JOM%"=="1" if /I "%~1"=="release" if /I "%~2"=="x64" if not defined SIGN (
+    if not exist "%~dp0jom.exe" (
+        echo Required Kanade build driver missing: "%~dp0jom.exe"
+        exit /b 1
+    )
+    set "KANADE_JOM=1"
+    set JOM_CMD="%~dp0jom.exe" -j2
+    goto Compile
+)
+
+rem Otherwise locate jom.exe or fall back to nmake.exe as before.
 where /q jom.exe
 if !ERRORLEVEL! EQU 0 (
     set JOM_CMD=jom.exe
@@ -192,11 +204,19 @@ if !ERRORLEVEL! EQU 0 (
     )
 )
 
+:Compile
 echo Compiling Moonlight in %BUILD_CONFIG% configuration
 pushd %BUILD_FOLDER%
-!JOM_CMD! %BUILD_CONFIG%
 if !ERRORLEVEL! NEQ 0 goto Error
+if defined KANADE_JOM echo [Kanade compile/link start] !DATE! !TIME! driver=!JOM_CMD! %BUILD_CONFIG%
+!JOM_CMD! %BUILD_CONFIG%
+set "BUILD_RC=!ERRORLEVEL!"
+if defined KANADE_JOM echo [Kanade compile/link end] !DATE! !TIME! exit=!BUILD_RC!
 popd
+if !BUILD_RC! NEQ 0 (
+    echo Build failed!
+    exit /b !BUILD_RC!
+)
 
 echo Saving PDBs
 for /r "%BUILD_FOLDER%" %%f in (*.pdb) do (

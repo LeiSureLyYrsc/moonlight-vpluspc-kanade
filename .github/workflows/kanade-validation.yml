@@ -150,6 +150,7 @@ jobs:
         shell: cmd
         env:
           JOM_MAX_CPUS: '2'
+          MOONLIGHT_KANADE_PORTABLE_JOM: '1'
           MOONLIGHT_CI_BUILD: '1'
         run: |
           set ML_SYMBOL_STORE=

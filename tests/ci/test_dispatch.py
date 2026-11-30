@@ -5,8 +5,11 @@ import unittest
 import yaml
 
 
+ROOT = Path(__file__).resolve().parents[2]
+
+
 def workflow(name):
-    directory = Path(__file__).resolve().parents[2] / '.github/workflows'
+    directory = ROOT / '.github/workflows'
     return yaml.load((directory / (name + '.yml')).read_text(encoding='utf8'),
                      Loader=yaml.BaseLoader)
 
@@ -26,6 +29,36 @@ class DispatchTests(unittest.TestCase):
         self.assertEqual(steps[-1]['with']['name'],
                          'moonlight-vplus-kanade-windows-x64-${{ github.sha }}')
         self.assertIn('source_sha = $env:GITHUB_SHA', steps[-2]['run'])
+
+    def test_kanade_portable_build_pins_checked_in_jom(self):
+        flag = 'MOONLIGHT_KANADE_PORTABLE_JOM'
+        daily = workflow('kanade-validation')
+        enabled = [(job, step) for job, config in daily['jobs'].items() for step in config['steps']
+                   if flag in step.get('env', {})]
+        [(job, build)] = enabled
+        self.assertEqual(job, 'windows')
+        self.assertEqual(build['shell'], 'cmd')
+        self.assertEqual(build['env'][flag], '1')
+        self.assertEqual(build['env']['JOM_MAX_CPUS'], '2')
+        self.assertIn('set SIGN=\ncall scripts\\build-arch.bat release x64\n'
+                      'if errorlevel 1 exit /b %ERRORLEVEL%', build['run'])
+        for other in ('build', 'build-win-mac', 'build-translate'):
+            self.assertNotIn(flag, (ROOT / '.github/workflows' / f'{other}.yml').read_text(encoding='utf8'))
+
+        script = (ROOT / 'scripts/build-arch.bat').read_text(encoding='utf8')
+        pinned, discovery = script.split('where /q jom.exe', 1)
+        self.assertIn(f'if "%{flag}%"=="1" if /I "%~1"=="release" '
+                      'if /I "%~2"=="x64" if not defined SIGN (', pinned)
+        self.assertRegex(pinned, r'if not exist "%~dp0jom\.exe" \(\n[^\n]+\n\s+exit /b 1\n')
+        self.assertIn('set JOM_CMD="%~dp0jom.exe" -j2\n    goto Compile', pinned)
+        self.assertTrue((ROOT / 'scripts/jom.exe').is_file())
+        fallback, compile_step = discovery.split(':Compile\n', 1)
+        self.assertIn('set JOM_CMD=nmake.exe', fallback)
+        compile_step = compile_step.split('echo Saving PDBs', 1)[0]
+        self.assertRegex(compile_step, r'\[Kanade compile/link start\][^\n]+\n'
+                         r'!JOM_CMD! %BUILD_CONFIG%\nset "BUILD_RC=!ERRORLEVEL!"\n'
+                         r'[^\n]+\[Kanade compile/link end\][^\n]+')
+        self.assertIn('exit /b !BUILD_RC!', compile_step)
 
     def test_full_build(self):
         full = workflow('build')
