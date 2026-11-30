@@ -1190,10 +1190,19 @@ void KanadeIdentityWin32Test::invalidScopesAreRejected()
     Kanade::IdentityStore store(dir.path());
     const Kanade::InstallationIdentity identity = enrolled();
 
+    QUrl unsupported = serviceOrigin();
+    unsupported.setScheme(QStringLiteral("ftp"));
+    QVERIFY(!store.save(unsupported, kUserId, identity));
+    QVERIFY(!store.forget(unsupported, kUserId));
+
     QUrl http = serviceOrigin();
     http.setScheme(QStringLiteral("http"));
-    QVERIFY(!store.save(http, kUserId, identity));
-    QVERIFY(!store.forget(http, kUserId));
+    QVERIFY(store.save(http, kUserId, identity));
+    Kanade::InstallationIdentity loaded;
+    QCOMPARE(store.loadResult(serviceOrigin(), kUserId, loaded), Kanade::IdentityStore::LoadResult::NotFound);
+    QCOMPARE(store.loadResult(http, kUserId, loaded), Kanade::IdentityStore::LoadResult::Ok);
+    QCOMPARE(loaded.installationId, identity.installationId);
+    QVERIFY(store.forget(http, kUserId));
 
     QUrl withPath = serviceOrigin();
     withPath.setPath(QStringLiteral("/v1"));
