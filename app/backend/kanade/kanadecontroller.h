@@ -135,6 +135,10 @@ class KanadeController : public QObject
 
     // --- Managed online session (additive; existing API unchanged) -----------
     Q_PROPERTY(bool onlineSupported READ onlineSupported NOTIFY onlineChanged)
+    Q_PROPERTY(QString runtimeDirectory READ runtimeDirectory NOTIFY onlineChanged)
+    Q_PROPERTY(QUrl runtimeDirectoryUrl READ runtimeDirectoryUrl NOTIFY onlineChanged)
+    Q_PROPERTY(QString runtimeConfigurationStatus READ runtimeConfigurationStatus NOTIFY onlineChanged)
+    Q_PROPERTY(bool runtimeDirectoryEditable READ runtimeDirectoryEditable NOTIFY onlineChanged)
     Q_PROPERTY(QString onlineState READ onlineState NOTIFY onlineChanged)
     Q_PROPERTY(QString onlineStopReason READ onlineStopReason NOTIFY onlineChanged)
     Q_PROPERTY(QString onlineErrorCode READ onlineErrorCode NOTIFY onlineChanged)
@@ -293,6 +297,14 @@ public:
     bool configureManagedRuntimeFromFile(const QString& approvedRoot,
                                          const QString& configFilePath,
                                          QString* reason = nullptr);
+
+    void initializeRuntimeDirectory(const QString& portableRoot, const QString& labConfig);
+    QString runtimeDirectory() const { return m_runtimeDirectory; }
+    QUrl runtimeDirectoryUrl() const { return QUrl::fromLocalFile(m_runtimeDirectory); }
+    QString runtimeConfigurationStatus() const { return m_runtimeConfigurationStatus; }
+    bool runtimeDirectoryEditable() const;
+    Q_INVOKABLE bool selectRuntimeDirectory(const QUrl& directory);
+    Q_INVOKABLE QString onlineStartBlocker(const QString& grantId, const QString& hostId) const;
 
     // C++-only test seam: a fully validated plan without file I/O.
     bool configureManagedRuntimeForTesting(const Kanade::ManagedRuntimeConfig& config,
@@ -465,6 +477,11 @@ private:
 
     // --- Managed online session ---------------------------------------------
     bool m_runtimeConfigured = false;
+    QUrl m_confirmedHttpOrigin;
+    bool m_labRuntimeOverride = false;
+    QString m_runtimeDirectory;
+    QString m_runtimeConfigurationStatus = QStringLiteral("unsupported");
+    void reloadRuntimeDirectory(const QString& labRoot = {}, const QString& labManifest = {});
     Kanade::ManagedRuntimeConfig m_runtime;
     std::unique_ptr<Kanade::KanadeApiTransport> m_onlineTransport;
     std::unique_ptr<Kanade::KanadeSession> m_onlineSession;

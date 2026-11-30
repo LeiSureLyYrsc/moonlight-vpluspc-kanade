@@ -12,6 +12,7 @@ import StreamingPreferences 1.0
 import SystemProperties 1.0
 import SdlGamepadKeyNavigation 1.0
 import ImageUtils 1.0
+import Kanade 1.0
 
 import "theme"
 import "Brand.js" as Brand
@@ -21,6 +22,16 @@ CenteredGridView {
     readonly property bool usesOwnBackground: true
     property ComputerModel computerModel : createModel()
     readonly property string currentBgUrl: backgroundImage.currentImageUrl
+
+    Timer {
+        interval: 30000
+        repeat: true
+        running: pcGrid.StackView.status === StackView.Active && pcGrid.visible &&
+                 KanadeController.authenticated
+        // Keep portal-side revocations in sync while home is open. This is
+        // account data only; it does not touch local discovery or connection state.
+        onTriggered: KanadeController.refreshDevices()
+    }
 
     function reloadBackgroundFromPreferences(forceRefresh) {
         backgroundImage.reloadFromPreferences(forceRefresh === true)
@@ -68,6 +79,11 @@ CenteredGridView {
     StackView.onActivated: {
         // Setup signals on CM
         ComputerManager.computerAddCompleted.connect(addComplete)
+
+        // Pull revocations that happened in the portal while another page was
+        // open. The controller owns the account-scoped snapshot and its lifetime.
+        if (KanadeController.authenticated)
+            KanadeController.refreshDevices()
 
         // Highlight the first item if a gamepad is connected
         if (SdlGamepadKeyNavigation.gamepadUiNavigationEnabled() &&
@@ -195,44 +211,116 @@ CenteredGridView {
         selectAddressDialog.open()
     }
 
-    // 搜索状态：Manrope 800 大标题 + DM Mono 说明行 + 斜条纹读条，
-    // 都咬着同一条左基线。
-    Column {
-        anchors.centerIn: parent
-        width: Math.min(parent.width - Theme.spaceXl * 2, 560)
+    function openOnlineDevice(row) {
+        if (!KanadeController.authenticated)
+            return
+        // The controller checks that this exact grant/host pair still belongs to
+        // the authenticated snapshot. The destination checks again on activation.
+        if (KanadeController.canStartOnlineSessionForGrant(row.grantId, row.hostId)) {
+            stackView.push(Qt.resolvedUrl("KanadeDevices.qml"), {
+                startRequestedGrantId: row.grantId,
+                startRequestedHostId: row.hostId
+            })
+        } else {
+            stackView.push(Qt.resolvedUrl("KanadeDevices.qml"))
+        }
+    }
+
+    header: Column {
+        width: Math.max(0, pcGrid.width - pcGrid.leftMargin - pcGrid.rightMargin)
         spacing: Theme.spaceMd
-        visible: pcGrid.count === 0
 
-        Text {
+        MicroLabel {
             width: parent.width
-            text: StreamingPreferences.enableMdns ? qsTr("Searching") : qsTr("No Computers")
-            color: Theme.text
-            font.family: Theme.fontSans
-            font.pointSize: 26
-            font.weight: Font.ExtraBold
-            font.capitalization: Font.AllUppercase
-            font.letterSpacing: Theme.trackingTight(26)
-            // 标题和说明都咬着读条的左基线，不居中 —— 和加载页、退出页一致
-            horizontalAlignment: Text.AlignLeft
+            text: qsTr("Online service devices")
+            color: Theme.accent
         }
 
-        // 关掉 mDNS 时读条停在暗态：这里本来就没有在扫描，一台没通电的仪表比
-        // 一条空轨道更说明问题。
-        HardProgress {
+        Label {
             width: parent.width
-            running: StreamingPreferences.enableMdns
-        }
-
-        Text {
-            width: parent.width
-            text: StreamingPreferences.enableMdns ? qsTr("Searching for compatible hosts on your local network...")
-                                                  : qsTr("Automatic PC discovery is disabled. Add your PC manually.")
+            visible: onlineCards.count === 0
+            text: KanadeController.authenticated
+                  ? qsTr("No authorized online devices. Add one in Online devices.")
+                  : qsTr("Sign in to see your authorized online devices.")
             color: Theme.textDim
-            font.family: Theme.fontMono
-            font.pointSize: Theme.fontBody
-            horizontalAlignment: Text.AlignLeft
             wrapMode: Text.Wrap
         }
+
+        Flow {
+            width: parent.width
+            spacing: Theme.spaceSm
+            visible: onlineCards.count > 0
+
+            Repeater {
+                id: onlineCards
+                model: KanadeController.authenticated ? KanadeController.devices : []
+
+                delegate: HardButton {
+                    id: onlineCard
+                    readonly property string deviceName: modelData.name || qsTr("Unnamed host")
+                    readonly property bool connectAvailable: KanadeController.authenticated &&
+                        KanadeController.onlineSupported && KanadeController.onlineState !== "closing" &&
+                        KanadeController.canStartOnlineSessionForGrant(modelData.grantId, modelData.hostId)
+                    width: Math.min(parent.width, 300)
+                    height: 68
+                    text: connectAvailable ? qsTr("Connect to %1").arg(deviceName)
+                                           : qsTr("View %1").arg(deviceName)
+                    contentItem: Column {
+                        spacing: Theme.spaceXs
+                        Label {
+                            width: parent.width
+                            text: onlineCard.deviceName
+                            textFormat: Text.PlainText
+                            color: Theme.text
+                            font.weight: Font.DemiBold
+                            elide: Text.ElideRight
+                        }
+                        MicroLabel {
+                            width: parent.width
+                            text: onlineCard.connectAvailable ? qsTr("Authorized · Connect")
+                                                              : qsTr("Authorized · View details")
+                            elide: Text.ElideRight
+                        }
+                    }
+                    onClicked: pcGrid.openOnlineDevice(modelData)
+                    Keys.onReturnPressed: clicked()
+                    Keys.onEnterPressed: clicked()
+                    Keys.onLeftPressed: nextItemInFocusChain(false).forceActiveFocus(Qt.TabFocusReason)
+                    Keys.onRightPressed: nextItemInFocusChain(true).forceActiveFocus(Qt.TabFocusReason)
+                    Keys.onUpPressed: nextItemInFocusChain(false).forceActiveFocus(Qt.TabFocusReason)
+                    Keys.onDownPressed: {
+                        if (pcGrid.count > 0) {
+                            pcGrid.currentIndex = 0
+                            pcGrid.forceActiveFocus(Qt.TabFocusReason)
+                        }
+                    }
+                }
+            }
+        }
+
+        Rectangle {
+            width: parent.width
+            height: 1
+            color: Theme.line
+        }
+
+        MicroLabel {
+            width: parent.width
+            text: qsTr("Local network devices")
+            color: Theme.accent
+        }
+
+        Label {
+            width: parent.width
+            visible: pcGrid.count === 0 || ComputerManager.lanDiscoveryActive
+            text: ComputerManager.lanDiscoveryActive
+                  ? qsTr("Searching the local network…")
+                  : qsTr("No local devices. Refresh to look nearby, or add a PC manually.")
+            color: Theme.textDim
+            wrapMode: Text.Wrap
+        }
+
+        Item { width: 1; height: 1 }
     }
 
     model: computerModel

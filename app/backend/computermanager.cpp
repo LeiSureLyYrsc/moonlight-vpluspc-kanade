@@ -11,6 +11,7 @@
 #include <QThreadPool>
 #include <QCoreApplication>
 #include <QRandomGenerator>
+#include <QtAlgorithms>
 
 #define SER_HOSTS "hosts"
 #define SER_HOSTS_BACKUP "hostsbackup"
@@ -27,6 +28,13 @@ public:
         : m_Computer(computer)
     {
         setObjectName("Polling thread for " + computer->name);
+    }
+
+    void refreshNow()
+    {
+        QMutexLocker lock(&m_RefreshMutex);
+        m_RefreshRequested = true;
+        m_RefreshCondition.wakeOne();
     }
 
 private:
@@ -144,11 +152,15 @@ private:
                 emit computerStateChanged(m_Computer);
             }
 
-            // Wait a bit to poll again, but do it in 100 ms chunks
-            // so we can be interrupted reasonably quickly.
-            // FIXME: QWaitCondition would be better.
-            for (int i = 0; i < 30 && !isInterruptionRequested(); i++) {
-                QThread::msleep(100);
+            // A manual refresh wakes this existing monitor rather than racing it
+            // with a second writer. Check interruption at least every 100 ms.
+            QMutexLocker lock(&m_RefreshMutex);
+            for (int i = 0; i < 30 && !isInterruptionRequested() && !m_RefreshRequested; ++i) {
+                m_RefreshCondition.wait(&m_RefreshMutex, 100);
+            }
+            if (m_RefreshRequested) {
+                pollsSinceLastAppListFetch = POLLS_PER_APPLIST_FETCH;
+                m_RefreshRequested = false;
             }
         }
     }
@@ -158,6 +170,9 @@ signals:
 
 private:
     NvComputer* m_Computer;
+    QMutex m_RefreshMutex;
+    QWaitCondition m_RefreshCondition;
+    bool m_RefreshRequested = false;
 };
 
 ComputerManager::ComputerManager(StreamingPreferences* prefs)
@@ -167,6 +182,9 @@ ComputerManager::ComputerManager(StreamingPreferences* prefs)
       m_CompatFetcher(nullptr),
       m_NeedsDelayedFlush(false)
 {
+    m_LanDiscoveryTimer.setSingleShot(true);
+    connect(&m_LanDiscoveryTimer, &QTimer::timeout, this, &ComputerManager::stopLanDiscovery);
+
     QSettings settings;
 
     // If there's a hosts backup copy, we must have failed to commit
@@ -368,30 +386,58 @@ void ComputerManager::startPolling()
         return;
     }
 
-    if (m_Prefs->enableMdns) {
-        // Start an MDNS query for GameStream hosts
-        m_MdnsServer.reset(new QMdnsEngine::Server());
-        m_MdnsBrowser = new QMdnsEngine::Browser(m_MdnsServer.data(), "_nvstream._tcp.local.");
-        connect(m_MdnsBrowser, &QMdnsEngine::Browser::serviceAdded,
-                this, [this](const QMdnsEngine::Service& service) {
-            qInfo() << "Discovered mDNS host:" << service.hostname();
-
-            MdnsPendingComputer* pendingComputer = new MdnsPendingComputer(m_MdnsServer, service);
-            connect(pendingComputer, &MdnsPendingComputer::resolvedHost,
-                    this, &ComputerManager::handleMdnsServiceResolved);
-            m_PendingResolution.append(pendingComputer);
-        });
-    }
-    else {
-        qWarning() << "mDNS is disabled by user preference";
-    }
-
-    // Start polling threads for each known host
+    // Poll saved addresses only. Starting or resuming polling must never
+    // open an mDNS browser or discover new PCs.
     QMapIterator<QString, NvComputer*> i(m_KnownHosts);
     while (i.hasNext()) {
         i.next();
         startPollingComputer(i.value());
     }
+}
+
+void ComputerManager::refreshLan()
+{
+    if (lanDiscoveryActive()) {
+        return;
+    }
+
+    {
+        QWriteLocker lock(&m_Lock);
+        for (NvComputer* computer : std::as_const(m_KnownHosts)) {
+            startPollingComputer(computer);
+            auto* entry = m_PollEntries.value(computer->uuid);
+            if (entry && entry->activeThread()) {
+                static_cast<PcMonitorThread*>(entry->activeThread())->refreshNow();
+            }
+        }
+    }
+
+    m_MdnsServer.reset(new QMdnsEngine::Server());
+    m_MdnsBrowser = new QMdnsEngine::Browser(m_MdnsServer.data(), "_nvstream._tcp.local.");
+    connect(m_MdnsBrowser, &QMdnsEngine::Browser::serviceAdded,
+            this, [this](const QMdnsEngine::Service& service) {
+        auto* pending = new MdnsPendingComputer(m_MdnsServer, service);
+        connect(pending, &MdnsPendingComputer::resolvedHost,
+                this, &ComputerManager::handleMdnsServiceResolved);
+        m_PendingResolution.append(pending);
+    });
+    m_LanDiscoveryTimer.start(7000);
+    emit lanDiscoveryActiveChanged();
+}
+
+void ComputerManager::stopLanDiscovery()
+{
+    if (!lanDiscoveryActive()) {
+        return;
+    }
+
+    m_LanDiscoveryTimer.stop();
+    qDeleteAll(m_PendingResolution);
+    m_PendingResolution.clear();
+    delete m_MdnsBrowser;
+    m_MdnsBrowser = nullptr;
+    m_MdnsServer.reset();
+    emit lanDiscoveryActiveChanged();
 }
 
 // Must hold m_Lock for write
@@ -570,6 +616,7 @@ void ComputerManager::clientSideAttributeUpdated(NvComputer* computer)
 
 void ComputerManager::handleAboutToQuit()
 {
+    stopLanDiscovery();
     QReadLocker lock(&m_Lock);
 
     // Interrupt polling threads immediately, so they
@@ -713,22 +760,13 @@ void ComputerManager::stopPollingAsync()
         return;
     }
 
-    // Delete machines that haven't been resolved yet
-    while (!m_PendingResolution.isEmpty()) {
-        MdnsPendingComputer* computer = m_PendingResolution.first();
-        computer->deleteLater();
-        m_PendingResolution.removeFirst();
-    }
-
-    // Delete the browser and server to stop discovery and refresh polling
-    delete m_MdnsBrowser;
-    m_MdnsBrowser = nullptr;
-    m_MdnsServer.reset();
-
     // Interrupt all threads, but don't wait for them to terminate
     for (ComputerPollingEntry* entry : std::as_const(m_PollEntries)) {
         entry->interrupt();
     }
+
+    lock.unlock();
+    stopLanDiscovery();
 }
 
 void ComputerManager::addNewHostManually(QString address)

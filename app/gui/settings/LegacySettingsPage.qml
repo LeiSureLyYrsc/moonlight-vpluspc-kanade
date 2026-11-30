@@ -391,13 +391,6 @@ Column {
             onToggled: function(value) { StreamingPreferences.keepAwake = value }
         }
 
-        ToggleRow {
-            title: qsTr("Automatically check for updates")
-            searchKeywords: "Automatically check for updates"
-            description: Brand.text(qsTr("Check for new versions of Moonlight when the app starts."))
-            checked: StreamingPreferences.autoUpdateCheck
-            onToggled: function(value) { StreamingPreferences.autoUpdateCheck = value }
-        }
     }
 
     // ================= 输入 =================
@@ -742,21 +735,10 @@ Column {
         visible: settingsPage.category === "advanced" && hasVisibleContent
         title: qsTr("Network")
 
-        ToggleRow {
-            title: qsTr("Automatically find PCs on the local network (Recommended)")
-            searchKeywords: "Automatically find PCs on the local network (Recommended)"
-            checked: StreamingPreferences.enableMdns
-            onToggled: function(value) {
-                if (StreamingPreferences.enableMdns === value) {
-                    return
-                }
-
-                StreamingPreferences.enableMdns = value
-                if (window.pollingActive) {
-                    ComputerManager.stopPollingAsync()
-                    ComputerManager.startPolling()
-                }
-            }
+        SettingsRow {
+            title: qsTr("Local network discovery")
+            description: qsTr("Automatic discovery is off. Use Refresh on the Computers page to look for devices.")
+            searchKeywords: "Refresh local network discovery mDNS"
         }
 
         ToggleRow {

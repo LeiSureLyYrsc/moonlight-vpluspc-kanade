@@ -163,6 +163,8 @@ public:
         return m_ActiveThread != nullptr;
     }
 
+    QThread* activeThread() const { return m_ActiveThread; }
+
     void setActiveThread(QThread* thread)
     {
         cleanInactiveList();
@@ -210,6 +212,7 @@ private:
 class ComputerManager : public QObject
 {
     Q_OBJECT
+    Q_PROPERTY(bool lanDiscoveryActive READ lanDiscoveryActive NOTIFY lanDiscoveryActiveChanged)
 
     friend class DeferredHostDeletionTask;
     friend class PendingAddTask;
@@ -224,6 +227,9 @@ public:
     Q_INVOKABLE void startPolling();
 
     Q_INVOKABLE void stopPollingAsync();
+
+    Q_INVOKABLE void refreshLan();
+    bool lanDiscoveryActive() const { return m_MdnsBrowser != nullptr; }
 
     Q_INVOKABLE void addNewHostManually(QString address);
 
@@ -245,6 +251,7 @@ public:
     void clientSideAttributeUpdated(NvComputer* computer);
 
 signals:
+    void lanDiscoveryActiveChanged();
     void computerStateChanged(NvComputer* computer);
 
     void pairingCompleted(NvComputer* computer, QString error);
@@ -261,6 +268,7 @@ private slots:
     void handleMdnsServiceResolved(MdnsPendingComputer* computer, QVector<QHostAddress>& addresses);
 
 private:
+    void stopLanDiscovery();
     void saveHosts();
 
     void saveHost(NvComputer* computer);
@@ -277,6 +285,7 @@ private:
     QHash<QString, NvComputer> m_LastSerializedHosts; // Protected by m_DelayedFlushMutex
     QSharedPointer<QMdnsEngine::Server> m_MdnsServer;
     QMdnsEngine::Browser* m_MdnsBrowser;
+    QTimer m_LanDiscoveryTimer;
     QVector<MdnsPendingComputer*> m_PendingResolution;
     CompatFetcher m_CompatFetcher;
     DelayedFlushThread* m_DelayedFlushThread;

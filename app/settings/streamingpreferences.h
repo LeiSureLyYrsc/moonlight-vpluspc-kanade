@@ -223,7 +223,6 @@ public:
     Q_PROPERTY(bool gameOptimizations MEMBER gameOptimizations NOTIFY gameOptimizationsChanged)
     Q_PROPERTY(bool playAudioOnHost MEMBER playAudioOnHost NOTIFY playAudioOnHostChanged)
     Q_PROPERTY(bool multiController MEMBER multiController NOTIFY multiControllerChanged)
-    Q_PROPERTY(bool enableMdns MEMBER enableMdns NOTIFY enableMdnsChanged)
     Q_PROPERTY(bool quitAppAfter MEMBER quitAppAfter NOTIFY quitAppAfterChanged)
     Q_PROPERTY(bool absoluteMouseMode MEMBER absoluteMouseMode NOTIFY absoluteMouseModeChanged)
     Q_PROPERTY(bool showLocalCursor MEMBER showLocalCursor NOTIFY showLocalCursorChanged)
@@ -281,7 +280,6 @@ public:
     Q_PROPERTY(ScreenCombinationMode screenCombinationMode MEMBER screenCombinationMode NOTIFY screenCombinationModeChanged)
     Q_PROPERTY(bool enableMicrophone MEMBER enableMicrophone NOTIFY enableMicrophoneChanged)
     Q_PROPERTY(OverlayMenuPosition overlayMenuPosition MEMBER overlayMenuPosition NOTIFY overlayMenuPositionChanged)
-    Q_PROPERTY(bool autoUpdateCheck MEMBER autoUpdateCheck NOTIFY autoUpdateCheckChanged)
     Q_PROPERTY(bool usbForwardingEnabled MEMBER usbForwardingEnabled NOTIFY usbForwardingEnabledChanged)
     Q_PROPERTY(QStringList usbForwardingBoundDevices READ usbForwardingBoundDevices WRITE setUsbForwardingBoundDevices NOTIFY usbForwardingBoundDevicesChanged)
 
@@ -304,7 +302,6 @@ public:
     bool gameOptimizations;
     bool playAudioOnHost;
     bool multiController;
-    bool enableMdns;
     bool quitAppAfter;
     bool absoluteMouseMode;
     bool showLocalCursor;
@@ -358,7 +355,6 @@ public:
     ScreenCombinationMode screenCombinationMode;
     bool enableMicrophone;
     OverlayMenuPosition overlayMenuPosition;
-    bool autoUpdateCheck;
     bool usbForwardingEnabled;
     RendererSelection rendererSelection;
 
@@ -375,7 +371,6 @@ signals:
     void playAudioOnHostChanged();
     void multiControllerChanged();
     void unsupportedFpsChanged();
-    void enableMdnsChanged();
     void quitAppAfterChanged();
     void absoluteMouseModeChanged();
     void showLocalCursorChanged();
@@ -426,7 +421,6 @@ signals:
     void screenCombinationModeChanged();
     void enableMicrophoneChanged();
     void overlayMenuPositionChanged();
-    void autoUpdateCheckChanged();
     void usbForwardingEnabledChanged();
     void usbForwardingBoundDevicesChanged();
     void rendererSelectionChanged();

@@ -26,9 +26,9 @@
 //
 //   1. opens the approved root directory WITHOUT FILE_SHARE_DELETE and reads its
 //      FINAL path and volume serial FROM THE HANDLE (GetFinalPathNameByHandleW),
-//      refusing a UNC/device namespace and any root whose final path is not the
-//      approved drive letter (this is what defeats `subst D: C:\x`);
-//   2. walks from the target's parent up to the root, opening EVERY component
+//      rejecting non-fixed drives and aliases whose final paths differ;
+//   2. opens the root's ancestors and walks from the target's parent to the root,
+//      opening EVERY component
 //      without delete share, rejecting any reparse point and any component on a
 //      different volume serial;
 //   3. opens the target file itself without write/delete share, rejecting a
@@ -42,7 +42,7 @@ namespace Kanade {
 
 namespace {
 
-// The product's approved data tree.  No C: fallback, no roaming location.
+// The legacy --kanade-lab-config lab tree is restricted to this drive.
 const QLatin1String kApprovedDriveLetter("d:");
 
 const QString kVersionKey = QStringLiteral("version");
@@ -268,7 +268,12 @@ void closePinned(PinnedObject& object)
 bool openPinnedObject(const QString& path, bool expectDirectory, PinnedObject& out)
 {
     const QString native = QDir::toNativeSeparators(path);
-    const DWORD share = FILE_SHARE_READ | FILE_SHARE_WRITE; // deliberately NO FILE_SHARE_DELETE
+    if (native.size() < 3 || native.at(1) != QLatin1Char(':') || native.at(2) != QLatin1Char('\\')
+        || native.indexOf(QLatin1Char(':'), 2) != -1
+        || GetDriveTypeW(reinterpret_cast<const wchar_t*>(native.left(3).utf16())) != DRIVE_FIXED) {
+        return false;
+    }
+    const DWORD share = expectDirectory ? FILE_SHARE_READ | FILE_SHARE_WRITE : FILE_SHARE_READ;
     HANDLE handle = CreateFileW(
         reinterpret_cast<const wchar_t*>(native.utf16()),
         expectDirectory ? FILE_READ_ATTRIBUTES : GENERIC_READ, share, nullptr, OPEN_EXISTING,
@@ -319,8 +324,13 @@ bool openPinnedObject(const QString& path, bool expectDirectory, PinnedObject& o
         return false;
     }
 
+    finalPath = QDir::cleanPath(QDir::fromNativeSeparators(finalPath));
+    if (normalizedForCompare(finalPath) != normalizedForCompare(path)) {
+        CloseHandle(handle);
+        return false;
+    }
     out.handle = handle;
-    out.finalPath = QDir::cleanPath(QDir::fromNativeSeparators(finalPath));
+    out.finalPath = finalPath;
     out.volumeSerial = basic.dwVolumeSerialNumber;
     out.fileIndex = (quint64(basic.nFileIndexHigh) << 32) | quint64(basic.nFileIndexLow);
     out.isDirectory = isDirectory;
@@ -363,11 +373,23 @@ bool openPinnedChain(const QString& approvedRoot, const QString& path, bool targ
     chain.directories.append(root);
     const DWORD rootVolume = root.volumeSerial;
 
-    // The root's FINAL path must still be on the approved drive letter.  This is
-    // what rejects `subst D: C:\elsewhere` and a mapped network drive: both
-    // resolve to a different final path than the one the operator pinned.
-    if (!normalizedForCompare(root.finalPath).startsWith(kApprovedDriveLetter + QLatin1Char('/'))) {
-        return false;
+    // Keep ancestors above the approved root pinned too (an embedded junction
+    // or a rename of an ancestor must not redirect a later launch by name).
+    QString ancestor = QDir::cleanPath(approvedRoot);
+    while (ancestor.size() > 3) {
+        const QString parent = QFileInfo(ancestor).absolutePath();
+        if (parent.isEmpty() || parent == ancestor) {
+            return false;
+        }
+        PinnedObject component;
+        if (!openPinnedObject(parent, true, component)) {
+            return false;
+        }
+        chain.directories.append(component);
+        if (component.volumeSerial != rootVolume) {
+            return false;
+        }
+        ancestor = parent;
     }
 
     const QString targetDirectory = targetIsDirectory ? QDir::cleanPath(QDir::fromNativeSeparators(path))
@@ -472,7 +494,8 @@ bool readBoundedFile(const QString& approvedRoot, const QString& path, QByteArra
 {
     PinnedChain chain;
     if (!openPinnedChain(approvedRoot, path, /*targetIsDirectory=*/false, chain)) {
-        return fail(why, ManagedRuntimeError::ConfigReadFailed);
+        return fail(why, QFileInfo::exists(path) ? ManagedRuntimeError::ConfigReadFailed
+                                                : ManagedRuntimeError::ConfigMissingFile);
     }
     QByteArray bytes;
     if (!readHandle(chain.target.handle, bytes, kManagedMaxConfigBytes)) {
@@ -492,7 +515,7 @@ bool fileMatchesSha256(const QString& approvedRoot, const QString& path,
                        ManagedRuntimeError mismatchError){
     PinnedChain chain;
     if (!openPinnedChain(approvedRoot, path, /*targetIsDirectory=*/false, chain)) {
-        return fail(why, mismatchError);
+        return fail(why, QFileInfo::exists(path) ? mismatchError : ManagedRuntimeError::ExecutableNotFound);
     }
     QByteArray digest;
     if (!hashHandle(chain.target.handle, digest)) {
@@ -603,6 +626,8 @@ QString managedRuntimeErrorReason(ManagedRuntimeError error)
         return QStringLiteral("config_path_not_absolute");
     case ManagedRuntimeError::ConfigOutsideRoot:
         return QStringLiteral("config_outside_root");
+    case ManagedRuntimeError::ConfigMissingFile:
+        return QStringLiteral("runtime manifest does not exist");
     case ManagedRuntimeError::ConfigNotRegularFile:
         return QStringLiteral("config_not_regular_file");
     case ManagedRuntimeError::ConfigTooLarge:
@@ -832,20 +857,24 @@ bool validateManagedRuntimeConfig(const ManagedRuntimeConfig& config,
     if (!isAbsolutePath(config.approvedRoot)) {
         return fail(why, ManagedRuntimeError::RootNotAbsolute);
     }
-    if (!normalizedForCompare(config.approvedRoot).startsWith(kApprovedDriveLetter
+    if (config.configRoot.isEmpty() && !normalizedForCompare(config.approvedRoot).startsWith(kApprovedDriveLetter
                                                               + QLatin1Char('/'))) {
         return fail(why, ManagedRuntimeError::RootNotOnApprovedDrive);
     }
     if (!isAbsolutePath(config.configFilePath)) {
         return fail(why, ManagedRuntimeError::ConfigPathNotAbsolute);
     }
-    if (!isInsideRoot(config.approvedRoot, config.configFilePath)) {
+    const QString& configRoot = config.configRoot.isEmpty() ? config.approvedRoot : config.configRoot;
+    if (!isInsideRoot(configRoot, config.configFilePath)) {
         return fail(why, ManagedRuntimeError::ConfigOutsideRoot);
     }
     if (!isAbsolutePath(config.sidecarExecutablePath)) {
         return fail(why, ManagedRuntimeError::ExecutablePathNotAbsolute);
     }
-    if (!isInsideRoot(config.approvedRoot, config.sidecarExecutablePath)) {
+    if (!isInsideRoot(config.approvedRoot, config.sidecarExecutablePath)
+        || (!config.configRoot.isEmpty() && (config.requiredExecutablePath.isEmpty()
+            || normalizedForCompare(config.sidecarExecutablePath) !=
+               normalizedForCompare(config.requiredExecutablePath)))) {
         return fail(why, ManagedRuntimeError::ExecutableOutsideRoot);
     }
     if (!isCanonicalSha256Hex(config.sidecarExecutableSha256)) {
@@ -863,7 +892,7 @@ bool validateManagedRuntimeConfig(const ManagedRuntimeConfig& config,
 
     {
         PinnedChain configChain;
-        if (!openPinnedChain(config.approvedRoot, config.configFilePath,
+        if (!openPinnedChain(configRoot, config.configFilePath,
                              /*targetIsDirectory=*/false, configChain)) {
             return fail(why, ManagedRuntimeError::ConfigNotRegularFile);
         }
@@ -949,27 +978,33 @@ bool validateManagedRuntimeConfig(const ManagedRuntimeConfig& config,
     return true;
 }
 
-bool loadManagedRuntimeConfig(const QString& approvedRoot, const QString& configFilePath,
-                              ManagedRuntimeConfig& out, ManagedRuntimeValidation& why)
+static bool loadRuntimeConfig(const QString& configRoot, const QString& configFilePath,
+                              const QString& installRoot, ManagedRuntimeConfig& out,
+                              ManagedRuntimeValidation& why)
 {
     why = ManagedRuntimeValidation();
 
     ManagedRuntimeConfig config;
-    config.approvedRoot = QDir::cleanPath(QDir::fromNativeSeparators(approvedRoot));
+    const QString rootPath = QDir::cleanPath(QDir::fromNativeSeparators(configRoot));
+    config.approvedRoot = installRoot.isEmpty() ? rootPath : QDir::cleanPath(installRoot);
+    if (!installRoot.isEmpty()) {
+        config.configRoot = rootPath;
+        config.requiredExecutablePath = QDir(config.approvedRoot).filePath(QStringLiteral("kanade-sidecar.exe"));
+    }
     config.configFilePath = QDir::cleanPath(QDir::fromNativeSeparators(configFilePath));
 
-    if (!isAbsolutePath(config.approvedRoot)) {
+    if (!isAbsolutePath(rootPath) || !isAbsolutePath(config.approvedRoot)) {
         return fail(why, ManagedRuntimeError::RootNotAbsolute);
     }
     if (!isAbsolutePath(config.configFilePath)) {
         return fail(why, ManagedRuntimeError::ConfigPathNotAbsolute);
     }
-    if (!isInsideRoot(config.approvedRoot, config.configFilePath)) {
+    if (!isInsideRoot(rootPath, config.configFilePath)) {
         return fail(why, ManagedRuntimeError::ConfigOutsideRoot);
     }
 
     QByteArray bytes;
-    if (!readBoundedFile(config.approvedRoot, config.configFilePath, bytes, why)) {
+    if (!readBoundedFile(rootPath, config.configFilePath, bytes, why)) {
         return false;
     }
 
@@ -1028,7 +1063,7 @@ bool loadManagedRuntimeConfig(const QString& approvedRoot, const QString& config
     }
     const auto integral = [](const QJsonValue& value) {
         const double number = value.toDouble();
-        return number >= 0 && double(qint64(number)) == number;
+        return number >= 0 && number <= 2147483647.0 && double(int(number)) == number;
     };
     if (!integral(clientKeyVersion) || !integral(hostKeyVersion) || !integral(timeout)) {
         return fail(why, ManagedRuntimeError::ConfigTypeMismatch);
@@ -1039,6 +1074,11 @@ bool loadManagedRuntimeConfig(const QString& approvedRoot, const QString& config
     config.clientKeyVersion = static_cast<int>(clientKeyVersion.toDouble());
     config.sidecarExecutablePath = QDir::cleanPath(
         QDir::fromNativeSeparators(sidecar.value(kExecutablePathKey).toString()));
+    if (!config.requiredExecutablePath.isEmpty() &&
+        (config.sidecarExecutablePath == QStringLiteral("kanade-sidecar.exe") ||
+         normalizedForCompare(config.sidecarExecutablePath) == normalizedForCompare(config.requiredExecutablePath))) {
+        config.sidecarExecutablePath = config.requiredExecutablePath;
+    }
     config.sidecarExecutableSha256 = sidecar.value(kExecutableShaKey).toString();
     config.hostId = peer.value(kHostIdKey).toString();
     config.hostInstallationId = peer.value(kHostInstallationKey).toString();
@@ -1059,6 +1099,34 @@ bool loadManagedRuntimeConfig(const QString& approvedRoot, const QString& config
     }
     out = config;
     return true;
+}
+
+QString managedOriginBlocker(const QString& pinned, const QString& authenticated,
+                             const QString& confirmedHttp)
+{
+    if (authenticated.isEmpty() || pinned != authenticated) {
+        return QStringLiteral("origin_mismatch");
+    }
+    if (authenticated.startsWith(QStringLiteral("http://")) && confirmedHttp != authenticated) {
+        return QStringLiteral("http_consent_required");
+    }
+    return {};
+}
+
+bool loadManagedRuntimeConfig(const QString& approvedRoot, const QString& configFilePath,
+                              ManagedRuntimeConfig& out, ManagedRuntimeValidation& why)
+{
+    return loadRuntimeConfig(approvedRoot, configFilePath, {}, out, why);
+}
+
+bool loadProvisionedRuntimeConfig(const QString& configRoot, const QString& configFilePath,
+                                  const QString& installRoot, ManagedRuntimeConfig& out,
+                                  ManagedRuntimeValidation& why)
+{
+    if (installRoot.isEmpty()) {
+        return fail(why, ManagedRuntimeError::RootNotAbsolute);
+    }
+    return loadRuntimeConfig(configRoot, configFilePath, installRoot, out, why);
 }
 
 } // namespace Kanade

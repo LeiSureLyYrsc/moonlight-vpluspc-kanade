@@ -29,3 +29,29 @@ test('a failed browser launch reports an error without retrying', () => {
     assert.deepEqual(click(true, 'https://kanade.example', false),
         { opened: ['https://kanade.example/'], error: true });
 });
+
+const consumeStart = qml.match(/^    function consumeRequestedStart\(\) \{[\s\S]*?^    \}/m)[0];
+
+function startRequests(grantId, hostId, allowed) {
+    const calls = [];
+    const context = {
+        startRequestedGrantId: grantId, startRequestedHostId: hostId,
+        blockedGrantId: '', blockedHostId: '', updateRequestedStartBlocker() {},
+        KanadeController: {
+            canStartOnlineSessionForGrant: (...args) => { calls.push(['check', ...args]); return allowed; },
+            startOnlineSessionForGrant: (...args) => { calls.push(['start', ...args]); },
+        },
+    };
+    vm.runInNewContext(consumeStart + '; consumeRequestedStart(); consumeRequestedStart()', context);
+    assert.equal(context.startRequestedGrantId, '');
+    assert.equal(context.startRequestedHostId, '');
+    return [calls, context.blockedGrantId, context.blockedHostId];
+}
+
+test('home connect intent is consumed once and requires both IDs and runtime approval', () => {
+    assert.deepEqual(startRequests('grant', '', true), [[], '', '']);
+    assert.deepEqual(startRequests('', '', true), [[], '', '']);
+    assert.deepEqual(startRequests('grant', 'host', false), [[['check', 'grant', 'host']], 'grant', 'host']);
+    assert.deepEqual(startRequests('grant', 'host', true),
+        [[['check', 'grant', 'host'], ['start', 'grant', 'host']], '', '']);
+});

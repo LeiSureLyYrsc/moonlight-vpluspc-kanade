@@ -5,7 +5,6 @@ import QtQuick.Window 2.2
 import QtQuick.Controls.Material as MaterialStyle
 
 import ComputerManager 1.0
-import AutoUpdateChecker 1.0
 import StreamingPreferences 1.0
 import SystemProperties 1.0
 import SdlGamepadKeyNavigation 1.0
@@ -625,6 +624,28 @@ ApplicationWindow {
             }
 
             NavigableToolButton {
+                id: refreshLanButton
+                visible: stackView.currentItem instanceof PcView
+                enabled: !ComputerManager.lanDiscoveryActive
+                iconSource: "qrc:/res/fluent/tb-refresh.svg"
+                readonly property string actionName: qsTr("Refresh local network devices")
+                Accessible.name: actionName
+
+                ToolTip.delay: 700
+                ToolTip.visible: hovered
+                ToolTip.text: actionName
+
+                Shortcut {
+                    sequence: StandardKey.Refresh
+                    enabled: refreshLanButton.visible && refreshLanButton.enabled
+                    onActivated: ComputerManager.refreshLan()
+                }
+
+                onClicked: ComputerManager.refreshLan()
+                Keys.onDownPressed: stackView.currentItem.forceActiveFocus(Qt.TabFocusReason)
+            }
+
+            NavigableToolButton {
                 id: addPcButton
                 visible: stackView.currentItem instanceof PcView
 
@@ -664,68 +685,6 @@ ApplicationWindow {
                 ToolTip.text: qsTr("Online devices")
 
                 onClicked: navigateTo("qrc:/gui/KanadeDevices.qml", KanadeDevices)
-
-                Keys.onDownPressed: {
-                    stackView.currentItem.forceActiveFocus(Qt.TabFocusReason)
-                }
-            }
-
-            NavigableToolButton {
-                property string browserUrl: ""
-
-                id: updateButton
-
-                iconSource: "qrc:/res/fluent/tb-update.svg"
-
-                ToolTip.delay: 1000
-                ToolTip.timeout: 3000
-                ToolTip.visible: hovered || visible
-
-                // Invisible until we get a callback notifying us that
-                // an update is available
-                visible: false
-
-                onClicked: {
-                    if (AutoUpdateChecker.supportsInAppUpdate()) {
-                        portableUpdateDialog.text = qsTr("Preparing update...")
-                        portableUpdateDialog.open()
-                        AutoUpdateChecker.installUpdate(browserUrl)
-                    }
-                    else if (SystemProperties.hasBrowser) {
-                        Qt.openUrlExternally(browserUrl);
-                    }
-                }
-
-                function updateAvailable(version, url)
-                {
-                    ToolTip.text = Brand.text(qsTr("Update available for Moonlight: Version %1")).arg(version)
-                    updateButton.browserUrl = url
-                    updateButton.visible = true
-                }
-
-                function portableUpdateStatusChanged(message)
-                {
-                    portableUpdateDialog.text = message
-                    if (!portableUpdateDialog.visible) {
-                        portableUpdateDialog.open()
-                    }
-                }
-
-                function portableUpdateFailed(message)
-                {
-                    portableUpdateDialog.close()
-                    portableUpdateErrorDialog.text = message
-                    portableUpdateErrorDialog.open()
-                }
-
-                Component.onCompleted: {
-                    AutoUpdateChecker.onUpdateAvailable.connect(updateAvailable)
-                    AutoUpdateChecker.onPortableUpdateStatusChanged.connect(portableUpdateStatusChanged)
-                    AutoUpdateChecker.onPortableUpdateFailed.connect(portableUpdateFailed)
-                    if (StreamingPreferences.autoUpdateCheck) {
-                        AutoUpdateChecker.start()
-                    }
-                }
 
                 Keys.onDownPressed: {
                     stackView.currentItem.forceActiveFocus(Qt.TabFocusReason)
@@ -870,14 +829,6 @@ ApplicationWindow {
         helpUrl: "https://github.com/moonlight-stream/moonlight-docs/wiki/Fixing-Hardware-Decoding-Problems"
     }
 
-    NavigableMessageDialog {
-        id: portableUpdateDialog
-        standardButtons: Dialog.NoButton
-        closePolicy: Popup.CloseOnEscape
-        showSpinner: true
-        text: qsTr("Preparing update...")
-    }
-
     BackgroundSourceDialog {
         id: backgroundSourceDialog
 
@@ -896,11 +847,6 @@ ApplicationWindow {
                 window.startConfigurationChecks()
             }
         }
-    }
-
-    ErrorMessageDialog {
-        id: portableUpdateErrorDialog
-        text: ""
     }
 
     ErrorMessageDialog {

@@ -11,9 +11,9 @@
 //
 // This is the ONE place that decides which sidecar executable may run, which
 // fixed peer identity it may serve, the exact Kanade origin, and the outer
-// transport endpoints.  It is deliberately a *file* loaded once at startup by
-// the embedding application, never caller input from QML, the network, the
-// device directory or a session snapshot:
+// transport endpoints. The embedding application reads a local manifest at
+// startup or after an idle settings change. The normal settings directory
+// cannot choose an executable; only the explicit lab mode uses a shared root.
 //
 //   * QML only ever names a grant id (and host id) it already displays from
 //     GET /v1/devices.  That row carries NO key, version or endpoint.
@@ -95,6 +95,7 @@ enum class ManagedRuntimeError {
     ConfigPathNotAbsolute,
     ConfigOutsideRoot,
     ConfigNotRegularFile,
+    ConfigMissingFile,
     ConfigTooLarge,
     ConfigReadFailed,
     ConfigParseError,
@@ -141,8 +142,10 @@ struct ManagedQuicEndpoint {
 };
 
 struct ManagedRuntimeConfig {
-    QString approvedRoot;            // absolute, existing, non-reparse directory on D:
-    QString configFilePath;          // absolute regular file inside approvedRoot
+    QString approvedRoot;            // absolute, existing, non-reparse executable root
+    QString configFilePath;          // absolute regular file inside configRoot (or approvedRoot)
+    QString configRoot;              // set only for normal installed/portable provisioning
+    QString requiredExecutablePath;  // fixed by the application, never read from JSON
     QString apiOrigin;               // canonical "https://host[:port]"
     QString clientInstallationId;    // canonical UUID4, pinned
     int clientKeyVersion = 0;        // >= 1, pinned
@@ -171,6 +174,9 @@ struct ManagedRuntimeConfig {
 // redirect the read.
 bool loadManagedRuntimeConfig(const QString& approvedRoot, const QString& configFilePath,
                               ManagedRuntimeConfig& out, ManagedRuntimeValidation& why);
+bool loadProvisionedRuntimeConfig(const QString& configRoot, const QString& configFilePath,
+                                  const QString& installRoot, ManagedRuntimeConfig& out,
+                                  ManagedRuntimeValidation& why);
 
 // Validates an already-parsed configuration (used by the loader and tests).
 bool validateManagedRuntimeConfig(const ManagedRuntimeConfig& config,
@@ -187,6 +193,10 @@ bool isCanonicalUuid4Text(const QString& text);
 // Canonical bare HTTPS origin ("https://host[:port]", no path/query/fragment,
 // port omitted iff 443).  On success writes the canonical spelling.
 bool canonicalHttpsOrigin(const QString& text, QString* canonicalOut);
+// The supplied strings must come from the authenticated API origin and the
+// in-memory consent recorded by login, not by reading the manifest.
+QString managedOriginBlocker(const QString& pinned, const QString& authenticated,
+                             const QString& confirmedHttp);
 // "<ipv4>:<port>" with a strict dotted quad and a decimal port 1..65535.
 bool parseNumericEndpoint(const QString& text, ManagedQuicEndpoint& out);
 bool isForbiddenOuterPort(quint16 port);

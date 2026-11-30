@@ -15,7 +15,6 @@
         <file>res/arrow_left.svg</file>
         <file>res/question_mark.svg</file>
         <file>res/moonlight.svg</file>
-        <file>res/update.svg</file>
         <file>res/baseline-help_outline-24px.svg</file>
         <file>res/baseline-error_outline-24px.svg</file>
         <file>res/baseline-check_circle_outline-24px.svg</file>
@@ -40,7 +39,7 @@
         <file>res/fluent/tb-back.svg</file>
         <file>res/fluent/tb-add-pc.svg</file>
         <file>res/fluent/tb-online.svg</file>
-        <file>res/fluent/tb-update.svg</file>
+        <file>res/fluent/tb-refresh.svg</file>
         <file>res/fluent/tb-help.svg</file>
         <file>res/fluent/tb-gamepad.svg</file>
         <file>res/fluent/tb-network.svg</file>
@@ -132,7 +131,5 @@
         <file alias="d3d11_ayuv_pixel.fxc">shaders/d3d11_ayuv_pixel.fxc</file>
         <file alias="d3d11_y410_pixel.fxc">shaders/d3d11_y410_pixel.fxc</file>
         <file alias="vt_renderer.metal">shaders/vt_renderer.metal</file>
-        <file alias="install-portable-update.ps1">deploy/windows/install-portable-update.ps1</file>
-        <file alias="install-dmg-update.sh">deploy/macos/install-dmg-update.sh</file>
     </qresource>
 </RCC>

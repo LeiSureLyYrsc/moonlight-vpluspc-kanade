@@ -5,6 +5,7 @@ import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
 import QtQuick.Window
+import QtQuick.Dialogs as PlatformDialogs
 
 import Kanade 1.0
 import SdlGamepadKeyNavigation 1.0
@@ -75,6 +76,28 @@ import "theme"
 // 也不交给 Kanade。
 FocusScope {
     id: page
+    property string startRequestedGrantId: ""
+    property string startRequestedHostId: ""
+    property string blockedGrantId: ""
+    property string blockedHostId: ""
+    property string runtimeFolderError: ""
+    property string requestedStartBlocker: ""
+
+    PlatformDialogs.FolderDialog {
+        id: runtimeFolderDialog
+        title: qsTr("Choose an online data folder")
+        onAccepted: {
+            page.runtimeFolderError = KanadeController.selectRuntimeDirectory(selectedFolder)
+                ? "" : qsTr("The folder could not be saved. Choose a local folder while no online session is running.")
+            page.updateRequestedStartBlocker()
+        }
+    }
+
+    Connections {
+        target: KanadeController
+        function onOnlineChanged() { page.updateRequestedStartBlocker() }
+        function onDevicesChanged() { page.updateRequestedStartBlocker() }
+    }
 
     objectName: qsTr("Online devices")
 
@@ -198,6 +221,8 @@ FocusScope {
         case "inactive":
         case "idle":
             return qsTr("Not connected")
+        case "unknown":
+            return qsTr("No session reported")
         default:
             return qsTr("Unknown")
         }
@@ -221,7 +246,7 @@ FocusScope {
             // 证书变了或被钉扎拒绝：必须重新配对，不自动接受新证书。
             return qsTr("Certificate changed — pairing required")
         case "unknown":
-            return qsTr("Unknown")
+            return qsTr("Not checked over the online data path")
         default:
             return qsTr("Unknown")
         }
@@ -327,7 +352,11 @@ FocusScope {
         case "lease_expired":
             return qsTr("The lease ran out, so the online session stopped.")
         case "offer_expired":
-            return qsTr("The host did not accept the session in time.")
+            return qsTr("The host did not accept the session in time. Ask the host operator to check the managed Kanade transport; a host shown as online may only be sending heartbeats.")
+        case "sidecar_unverified":
+            return qsTr("The Kanade sidecar could not be verified at startup. Ask your administrator to check the installation and manifest.")
+        case "sidecar_launch_failed":
+            return qsTr("The managed transport did not become ready. Ask the host operator to check the host data plane and ask your administrator to verify the local sidecar.")
         case "session_expired":
             return qsTr("The online session expired.")
         case "protocol_error":
@@ -343,6 +372,8 @@ FocusScope {
         switch (code) {
         case "":
             return ""
+        case "http_consent_required":
+            return page.startBlockerText(code)
         case "grant_revoked":
             return qsTr("The authorization for this device was removed, so the online session ended.")
         case "grant_not_found":
@@ -405,13 +436,46 @@ FocusScope {
     //
     // 三种诚实状态：本机没有配置 → 已配置但路径没通 → 路径通了。
     function dataPathStateText() {
-        if (!page.onlineRuntimeAvailable)
-            return qsTr("Not configured for this installation")
+        const configuration = KanadeController.runtimeConfigurationStatus
+        if (configuration !== "configured")
+            return runtimeConfigurationText(configuration)
         if (page.runtimePathReady)
             // 路径通了只是先决条件：接下来还要完成原生配对或挑一个应用。
             // 所以这里指向下一步，而不是笼统说「可以连接了」。
             return qsTr("Path ready — finish Sunshine pairing or select an app")
         return qsTr("Path not ready")
+    }
+
+    function runtimeConfigurationText(code) {
+        switch (code) {
+        case "manifest_missing":
+            return qsTr("No kanade-runtime.json found. Choose the folder containing the manifest provisioned for this installation.")
+        case "manifest_invalid":
+            return qsTr("The online runtime manifest could not be verified. Check the folder or ask your administrator for a valid manifest.")
+        case "sidecar_missing":
+            return qsTr("The Kanade transport sidecar is missing. Ask your administrator for a provisioned installation.")
+        case "sidecar_invalid":
+            return qsTr("The Kanade transport sidecar could not be verified. Ask your administrator to check the installation and manifest.")
+        default:
+            return qsTr("This build does not support the managed online data path.")
+        }
+    }
+
+    function startBlockerText(code) {
+        switch (code) {
+        case "": return ""
+        case "identity_unavailable": return qsTr("Sign in with the installation identity specified in the online manifest.")
+        case "origin_mismatch": return qsTr("The selected service does not match the address pinned in the online manifest.")
+        case "http_consent_required": return qsTr("Sign out and sign in again, explicitly confirming this exact HTTP address before connecting.")
+        case "peer_key_unavailable": return qsTr("This authorization does not match the host pinned in the online manifest. Refresh devices or ask your administrator for this host's manifest.")
+        case "session_busy": return qsTr("An online session is already running or closing.")
+        default: return runtimeConfigurationText(code)
+        }
+    }
+
+    function updateRequestedStartBlocker() {
+        requestedStartBlocker = blockedGrantId && blockedHostId
+            ? KanadeController.onlineStartBlocker(blockedGrantId, blockedHostId) : ""
     }
 
     // ---- 原生配对与原应用（真正会碰宿主的一段）----
@@ -587,8 +651,8 @@ FocusScope {
     // 页头那张卡里的一句完整说明。单独成句，而不是把两句拼起来 ——
     // 拼接会让译文语序无处可放，也会让翻译记忆存下伪句子。
     function headerDataPathText() {
-        if (!page.onlineRuntimeAvailable)
-            return qsTr("The online path is not configured for this installation. Devices on your local network work as before.")
+        if (KanadeController.runtimeConfigurationStatus !== "configured")
+            return page.dataPathStateText()
         if (page.runtimePathReady)
             // 「配对或选应用」是自配对起的必经步骤，这里必须一起说出来。
             return qsTr("The online path is ready. Finish Sunshine pairing or select an app on the host to start.")
@@ -737,6 +801,8 @@ FocusScope {
             SdlGamepadKeyNavigation.setUiNavMode(true)
         }
 
+        consumeRequestedStart()
+
         // 进入页面拉一次设备快照（只读，安全可重复）；之后只由用户显式刷新。
         if (supported && authenticated) {
             KanadeController.refreshDevices()
@@ -746,6 +812,26 @@ FocusScope {
                 SdlGamepadKeyNavigation.getConnectedGamepads() > 0) {
             focusFirstControl()
         }
+    }
+
+    function consumeRequestedStart() {
+        // The home view supplies these only after an explicit Connect click.
+        const grantId = startRequestedGrantId
+        const hostId = startRequestedHostId
+        startRequestedGrantId = ""
+        startRequestedHostId = ""
+        if (grantId && hostId) {
+            if (KanadeController.canStartOnlineSessionForGrant(grantId, hostId)) {
+                blockedGrantId = ""
+                blockedHostId = ""
+                KanadeController.startOnlineSessionForGrant(grantId, hostId)
+            } else {
+                blockedGrantId = grantId
+                blockedHostId = hostId
+            }
+        }
+
+        updateRequestedStartBlocker()
     }
 
     StackView.onDeactivating: {
@@ -1380,11 +1466,10 @@ FocusScope {
 
             // 在线会话：控制面进展与退出，永远不冒充串流。
             //
-            // 只在控制器真的提供了会话接口时出现；没有接口的构建连这张卡
-            // 都不显示，也不留一颗按不动的空按钮。
+            // Show local provisioning diagnostics even when a session cannot start.
             SettingsCard {
                 id: sessionCard
-                visible: page.supported && page.authenticated && page.onlineRuntimeAvailable
+                visible: page.supported && page.authenticated
                 title: qsTr("Online session")
                 subtitle: qsTr("Authorization, the online service session and the local online path are separate. This card never reports a video connection.")
 
@@ -1462,6 +1547,33 @@ FocusScope {
                         font.pointSize: Theme.fontBody
                         wrapMode: Text.Wrap
                     }
+                }
+
+                Text {
+                    width: parent.width
+                    textFormat: Text.PlainText
+                    text: KanadeController.runtimeDirectory
+                    visible: text !== ""
+                    color: Theme.textDim
+                    wrapMode: Text.WrapAnywhere
+                }
+
+                HardButton {
+                    text: qsTr("Browse online data folder…")
+                    visible: KanadeController.runtimeDirectoryEditable
+                    onClicked: {
+                        runtimeFolderDialog.currentFolder = KanadeController.runtimeDirectoryUrl
+                        runtimeFolderDialog.open()
+                    }
+                }
+
+                Text {
+                    width: parent.width
+                    visible: text !== ""
+                    textFormat: Text.PlainText
+                    text: page.runtimeFolderError || page.startBlockerText(page.requestedStartBlocker)
+                    color: Theme.textDim
+                    wrapMode: Text.Wrap
                 }
 
                 // 结束原因：只显示白名单内的定性句子。

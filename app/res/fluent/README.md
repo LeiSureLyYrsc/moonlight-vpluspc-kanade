@@ -21,7 +21,7 @@ MIT License, Copyright (c) 2020 Microsoft Corporation.
 | `cat-advanced.svg` | `Wrench/SVG/ic_fluent_wrench_24_regular.svg` |
 | `tb-back.svg` | `Arrow Left/SVG/ic_fluent_arrow_left_24_regular.svg` |
 | `tb-add-pc.svg` | `Desktop Arrow Right/SVG/ic_fluent_desktop_arrow_right_24_regular.svg` |
-| `tb-update.svg` | `Arrow Sync/SVG/ic_fluent_arrow_sync_24_regular.svg` |
+| `tb-refresh.svg` | `Arrow Sync/SVG/ic_fluent_arrow_sync_24_regular.svg` |
 | `tb-help.svg` | `Question Circle/SVG/ic_fluent_question_circle_24_regular.svg` |
 | `tb-gamepad.svg` | `Xbox Controller/SVG/ic_fluent_xbox_controller_24_regular.svg` |
 | `tb-network.svg` | `Plug Connected/SVG/ic_fluent_plug_connected_24_regular.svg` |

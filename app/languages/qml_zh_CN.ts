@@ -1404,6 +1404,8 @@
 </context>
 <context>
     <name>LegacySettingsPage</name>
+    <message><source>Local network discovery</source><translation>局域网设备探测</translation></message>
+    <message><source>Automatic discovery is off. Use Refresh on the Computers page to look for devices.</source><translation>自动探测已关闭。请在计算机主页点击刷新来查找设备。</translation></message>
     <message>
         <source>Audio Settings</source>
         <translation>音频设置</translation>
@@ -2225,6 +2227,17 @@
 </context>
 <context>
     <name>PcView</name>
+    <message><source>Online service devices</source><translation>在线服务设备</translation></message>
+    <message><source>No authorized online devices. Add one in Online devices.</source><translation>暂无已授权的在线设备。请在「在线设备」中添加。</translation></message>
+    <message><source>Sign in to see your authorized online devices.</source><translation>登录后即可查看已授权的在线设备。</translation></message>
+    <message><source>Unnamed host</source><translation>未命名主机</translation></message>
+    <message><source>Connect to %1</source><translation>连接到 %1</translation></message>
+    <message><source>View %1</source><translation>查看 %1</translation></message>
+    <message><source>Authorized · Connect</source><translation>已授权 · 连接</translation></message>
+    <message><source>Authorized · View details</source><translation>已授权 · 查看详情</translation></message>
+    <message><source>Local network devices</source><translation>局域网设备</translation></message>
+    <message><source>Searching the local network…</source><translation>正在探测局域网设备…</translation></message>
+    <message><source>No local devices. Refresh to look nearby, or add a PC manually.</source><translation>暂无局域网设备。点击刷新查找附近设备，或手动添加计算机。</translation></message>
     <message>
         <source>No keyboard? Press %1 to open the on-screen keyboard.</source>
         <translation>没有键盘？按 %1 打开屏幕键盘。</translation>
@@ -3944,6 +3957,7 @@
 </context>
 <context>
     <name>main</name>
+    <message><source>Refresh local network devices</source><translation>刷新局域网设备</translation></message>
     <message>
         <source>Settings</source>
         <translation>设置</translation>
@@ -4132,6 +4146,78 @@
 </context>
 <context>
     <name>KanadeDevices</name>
+    <message>
+        <source>No session reported</source>
+        <translation>服务未报告会话</translation>
+    </message>
+    <message>
+        <source>Not checked over the online data path</source>
+        <translation>尚未通过在线数据路径验证</translation>
+    </message>
+    <message>
+        <source>Choose an online data folder</source>
+        <translation>选择在线数据目录</translation>
+    </message>
+    <message>
+        <source>Browse online data folder…</source>
+        <translation>浏览在线数据目录…</translation>
+    </message>
+    <message>
+        <source>The folder could not be saved. Choose a local folder while no online session is running.</source>
+        <translation>无法保存目录。请在没有在线会话运行时选择一个本地目录。</translation>
+    </message>
+    <message>
+        <source>No kanade-runtime.json found. Choose the folder containing the manifest provisioned for this installation.</source>
+        <translation>未找到 kanade-runtime.json。请选择包含此安装专用清单的目录。</translation>
+    </message>
+    <message>
+        <source>The online runtime manifest could not be verified. Check the folder or ask your administrator for a valid manifest.</source>
+        <translation>无法验证在线运行时清单。请检查目录，或向管理员索取有效清单。</translation>
+    </message>
+    <message>
+        <source>The Kanade transport sidecar is missing. Ask your administrator for a provisioned installation.</source>
+        <translation>缺少 Kanade 传输组件。请联系管理员获取已配置的安装包。</translation>
+    </message>
+    <message>
+        <source>The Kanade transport sidecar could not be verified. Ask your administrator to check the installation and manifest.</source>
+        <translation>无法验证 Kanade 传输组件。请联系管理员检查安装和清单。</translation>
+    </message>
+    <message>
+        <source>This build does not support the managed online data path.</source>
+        <translation>此版本不支持托管在线数据路径。</translation>
+    </message>
+    <message>
+        <source>Sign in with the installation identity specified in the online manifest.</source>
+        <translation>请使用在线清单所指定的安装身份登录。</translation>
+    </message>
+    <message>
+        <source>The selected service does not match the address pinned in the online manifest.</source>
+        <translation>所选服务与在线清单中固定的地址不符。</translation>
+    </message>
+    <message>
+        <source>Sign out and sign in again, explicitly confirming this exact HTTP address before connecting.</source>
+        <translation>请退出后重新登录，并在连接前明确确认此 HTTP 地址。</translation>
+    </message>
+    <message>
+        <source>This authorization does not match the host pinned in the online manifest. Refresh devices or ask your administrator for this host's manifest.</source>
+        <translation>此授权与在线清单中固定的主机不符。请刷新设备列表，或向管理员索取此主机的清单。</translation>
+    </message>
+    <message>
+        <source>An online session is already running or closing.</source>
+        <translation>已有在线会话正在运行或关闭。</translation>
+    </message>
+    <message>
+        <source>The host did not accept the session in time. Ask the host operator to check the managed Kanade transport; a host shown as online may only be sending heartbeats.</source>
+        <translation>主机未及时接受会话。请联系主机管理员检查 Kanade 托管传输；显示在线可能只表示主机在发送心跳。</translation>
+    </message>
+    <message>
+        <source>The Kanade sidecar could not be verified at startup. Ask your administrator to check the installation and manifest.</source>
+        <translation>启动时无法验证 Kanade 传输组件。请联系管理员检查安装和清单。</translation>
+    </message>
+    <message>
+        <source>The managed transport did not become ready. Ask the host operator to check the host data plane and ask your administrator to verify the local sidecar.</source>
+        <translation>托管传输未就绪。请联系主机管理员检查主机数据面，并请管理员验证本地传输组件。</translation>
+    </message>
     <message>
         <source>Online sessions do not send microphone audio. Your LAN microphone setting stays unchanged.</source>
         <translation>在线会话不传输麦克风声音，不影响局域网的麦克风设置。</translation>

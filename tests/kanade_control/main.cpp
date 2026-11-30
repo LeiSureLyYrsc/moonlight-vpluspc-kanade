@@ -28,8 +28,12 @@
 #include "backend/kanade/kanadesidecar.h"
 
 #include <QCoreApplication>
+#include <QCryptographicHash>
+#include <QDir>
+#include <QFile>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QTemporaryDir>
 #include <QString>
 #include <QUrl>
 
@@ -325,6 +329,78 @@ void testRuntimeManifestShapeIsStrict()
     check(!isForbiddenOuterPort(50000), "an arbitrary high port is allowed as an outer port");
 }
 
+void testProvisionedRuntimeFile()
+{
+#ifdef Q_OS_WIN
+    using namespace Kanade;
+    QTemporaryDir root;
+    check(root.isValid(), "temporary runtime root created");
+    if (!root.isValid()) return;
+    QDir dir(root.path());
+    check(dir.mkdir("data") && dir.mkdir("install"), "separate data and install roots created");
+    const QString data = dir.filePath("data");
+    const QString install = dir.filePath("install");
+    const QString manifest = QDir(data).filePath("kanade-runtime.json");
+    const QString sidecar = QDir(install).filePath("kanade-sidecar.exe");
+    const QByteArray fixture("inert test bytes, never executed");
+    const auto write = [](const QString& path, const QByteArray& bytes) {
+        QFile file(path);
+        return file.open(QIODevice::WriteOnly | QIODevice::Truncate) && file.write(bytes) == bytes.size();
+    };
+    const auto writeManifest = [&](const QString& path, const QString& origin = QStringLiteral("https://kanade.example")) {
+        const QString digest = QString::fromLatin1(QCryptographicHash::hash(fixture, QCryptographicHash::Sha256).toHex());
+        const QJsonObject object = {
+            {"version", 1}, {"api_origin", origin},
+            {"client", QJsonObject{{"installation_id", "11111111-1111-4111-8111-111111111111"}, {"key_version", 1}}},
+            {"sidecar", QJsonObject{{"executable_path", path}, {"executable_sha256", digest}}},
+            {"peer", QJsonObject{{"host_id", "22222222-2222-4222-8222-222222222222"},
+                {"host_installation_id", "33333333-3333-4333-8333-333333333333"}, {"host_key_version", 1},
+                {"host_public_key", QString::fromLatin1(QByteArray(32, 'A').toBase64())},
+                {"host_app_version", "7.1.431.-1"}, {"quic", "203.0.113.10:50000"}}},
+            {"local", QJsonObject{{"quic", "203.0.113.11:50000"}}}, {"handshake_timeout_ms", 15000},
+        };
+        check(write(manifest, QJsonDocument(object).toJson()), "test manifest written");
+    };
+    ManagedRuntimeConfig result;
+    ManagedRuntimeValidation why;
+    const auto load = [&] { return loadProvisionedRuntimeConfig(data, manifest, install, result, why); };
+    check(!load() && why.error == ManagedRuntimeError::ConfigMissingFile, "missing manifest is distinguished");
+    writeManifest("kanade-sidecar.exe");
+    check(!load() && why.error == ManagedRuntimeError::ExecutableNotFound, "missing sidecar is distinguished");
+    check(write(sidecar, fixture), "inert sidecar fixture written");
+    check(load() && result.sidecarExecutablePath == sidecar, "fixed installed location verified");
+    const QString http = QStringLiteral("http://192.168.1.8:8080");
+    writeManifest("kanade-sidecar.exe", http);
+    check(load() && result.apiOrigin == http, "provisioned manifest preserves explicit private HTTP origin");
+    check(write(sidecar, fixture + 'x'), "tampered fixture written");
+    check(!load() && why.error == ManagedRuntimeError::ExecutableHashInvalid, "sidecar hash must match");
+    const auto callerExecutable = QDir(data).filePath("other.exe");
+    check(write(callerExecutable, fixture), "caller-selected inert fixture written");
+    writeManifest(callerExecutable);
+    check(!load() && why.error == ManagedRuntimeError::ExecutableOutsideRoot,
+          "data manifest cannot choose an executable even with a matching hash");
+    const auto otherInstalledExecutable = QDir(install).filePath("other.exe");
+    check(write(otherInstalledExecutable, fixture), "other installed inert fixture written");
+    writeManifest(otherInstalledExecutable);
+    check(!load() && why.error == ManagedRuntimeError::ExecutableOutsideRoot,
+          "a matching executable elsewhere in the install root is also refused");
+#endif
+}
+
+void testManagedOriginConsent()
+{
+    using Kanade::managedOriginBlocker;
+    const QString http = QStringLiteral("http://192.168.1.8:8080");
+    const QString otherPort = QStringLiteral("http://192.168.1.8:8081");
+    const QString https = QStringLiteral("https://192.168.1.8:8080");
+    check(managedOriginBlocker(http, http, http).isEmpty(), "matching authenticated and confirmed HTTP permitted");
+    check(managedOriginBlocker(http, http, {}) == QStringLiteral("http_consent_required"), "manifest is not HTTP consent");
+    check(managedOriginBlocker(http, http, otherPort) == QStringLiteral("http_consent_required"), "different HTTP port is not consent");
+    check(managedOriginBlocker(http, otherPort, otherPort) == QStringLiteral("origin_mismatch"), "consent cannot override manifest pin");
+    check(managedOriginBlocker(https, http, http) == QStringLiteral("origin_mismatch"), "no downgrade from HTTPS to HTTP");
+    check(managedOriginBlocker(https, https, {}).isEmpty(), "HTTPS does not require HTTP consent");
+}
+
 void testSidecarFramingAndCanonicalJSON()
 {
     using namespace Kanade;
@@ -476,6 +552,8 @@ int main(int argc, char** argv)
     testSensitiveOperationSignalIsEmittedBeforeValidation();
     testApiRejectsRequestBeforeOrigin();
     testRuntimeManifestShapeIsStrict();
+    testProvisionedRuntimeFile();
+    testManagedOriginConsent();
     testSidecarFramingAndCanonicalJSON();
     testActivationMessageMatchesTheServerContract();
 

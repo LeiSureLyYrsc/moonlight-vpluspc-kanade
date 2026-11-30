@@ -85,7 +85,6 @@ static QString getStartupApplicationDir(const char* argv0)
 #include "utils.h"
 #include "gui/computermodel.h"
 #include "gui/appmodel.h"
-#include "backend/autoupdatechecker.h"
 #include "backend/computermanager.h"
 #include "backend/kanade/kanadecontroller.h"
 #include "backend/systemproperties.h"
@@ -1376,12 +1375,8 @@ int main(int argc, char *argv[])
                                                        controller, [] {
                                                            InterlockedExchange(&s_KanadeSensitiveProcess, 1);
                                                        }, Qt::DirectConnection);
-                                                   if (!kanadeLabConfig.isEmpty() &&
-                                                       !controller->configureManagedRuntimeFromFile(
-                                                           QStringLiteral("D:/Github/RemoteAPP/.cache/kanade-rem2"),
-                                                           kanadeLabConfig)) {
-                                                       qWarning("REM-2: lab configuration refused");
-                                                   }
+                                                    controller->initializeRuntimeDirectory(
+                                                        Path::getPortableRootDir(), kanadeLabConfig);
 #endif
                                                    return controller;
                                                });
@@ -1391,11 +1386,6 @@ int main(int argc, char *argv[])
                                               [](QQmlEngine* qmlEngine, QJSEngine*) -> QObject* {
                                                   return new ComputerManager(StreamingPreferences::get(qmlEngine));
                                               });
-    qmlRegisterSingletonType<AutoUpdateChecker>("AutoUpdateChecker", 1, 0,
-                                                "AutoUpdateChecker",
-                                                [](QQmlEngine*, QJSEngine*) -> QObject* {
-                                                    return new AutoUpdateChecker();
-                                                });
     qmlRegisterSingletonType<SystemProperties>("SystemProperties", 1, 0,
                                                "SystemProperties",
                                                [](QQmlEngine*, QJSEngine*) -> QObject* {
