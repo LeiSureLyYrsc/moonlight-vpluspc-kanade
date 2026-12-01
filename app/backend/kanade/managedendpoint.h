@@ -79,16 +79,16 @@
 // query, or other potentially sensitive material is ever copied into a
 // reason.  Reasons may be logged verbatim; user input must not be.
 //
-// Canonical HTTPS origin contract (aligned with kanadeidentity.h, which scopes
-// DPAPI entropy by "canonical HTTPS origin"):
+// Canonical API origin contract (also used to scope the installation identity):
 //     https://<host>[:<port>]      with port omitted exactly when it is 443,
+//     http://<host>[:<port>]       with port omitted exactly when it is 80.
 //   where <host> is a lowercased DNS reg-name or a strict dotted-quad IPv4
 //   literal.  Bracketed IPv6 literals are rejected here for the same reason
 //   kanadeidentity.h rejects them: an installation identity can never be
 //   scoped to one, so a context bound to it could never authenticate.  No
 //   userinfo, path (except a tolerated "/" which is dropped), query or
-//   fragment; the scheme spelling "https" is case-insensitive on input and
-//   lowercased.
+//   fragment; scheme spelling is case-insensitive on input and lowercased.
+//   HTTP contexts also require separate exact-origin consent.
 namespace Kanade {
 
 // Structured, non-secret failure classification.  Values are stable and safe
@@ -139,7 +139,8 @@ enum class ValidationReason {
     LeaseStaleRunGeneration,
     LeaseSessionMismatch,
     RunGenerationInvalid,
-    LeaseNotExtended        // renewal did not strictly advance the deadline
+    LeaseNotExtended,       // renewal did not strictly advance the deadline
+    OriginHttpConsentRequired
 };
 
 // Stable, non-secret printable name of a reason (for logs and tests).
@@ -159,7 +160,7 @@ struct ValidationResult {
 // explicit user selection plus the Kanade control plane; nothing here may be
 // populated from address history, discovery, or UUID merging.
 struct ManagedEndpointSpec {
-    QString apiOrigin;                 // user-configured Kanade HTTPS origin
+    QString apiOrigin;                 // user-configured Kanade API origin
     QString hostId;                    // Kanade host id (canonical UUID4)
     QString grantId;                   // Kanade grant id (canonical UUID4)
     QString sessionId;                 // Kanade session id (canonical UUID4)
@@ -173,6 +174,7 @@ struct ManagedEndpointSpec {
     // argument).  No wall-clock value is accepted: a system-time change can
     // then never revive an elapsed lease.
     qint64 confirmedDeadlineMs = 0;
+    QString confirmedHttpOrigin;       // separate explicit consent for this login
 };
 
 // Immutable managed endpoint context.  Instances can only be produced by
@@ -251,13 +253,17 @@ public:
 
     // Validates and canonicalizes a Kanade API origin.  On success returns Ok
     // and, when canonicalOut is non-null, writes the canonical form
-    // "https://host[:port]" (port omitted iff 443; see module comment for the
-    // full contract).  On failure returns a structured reason and does not
+    // with the scheme's default port omitted. On failure does not
     // write canonicalOut.  No redirect is ever followed: the origin is an
     // exact connection target, and any HTTP redirect handling in the API
     // client must fail closed on cross-origin moves (plan 3.4) - this module
     // simply binds the exact literal origin.
     static ValidationResult validateApiOrigin(const QString& text, QString* canonicalOut);
+
+    // Syntax alone does not authorize plaintext traffic or endpoint binding.
+    static ValidationResult validateAuthorizedApiOrigin(const QString& origin,
+                                                        const QString& confirmedHttpOrigin,
+                                                        QString* canonicalOut);
 
     // Managed loopback HTTPS/HTTP endpoint check: host must be the exact
     // numeric loopback and port exactly the pinned value.  These are the only

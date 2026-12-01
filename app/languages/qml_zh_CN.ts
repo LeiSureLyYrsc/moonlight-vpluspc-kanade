@@ -4655,16 +4655,20 @@
         <translation>请输入完整的服务地址，以 https:// 或 http:// 开头。</translation>
     </message>
     <message>
-        <source>Sign in over unencrypted HTTP?
+        <source>Use unencrypted HTTP for sign-in and automatic online connections?
 
 %1
 
-Someone on the network could intercept your authorization or session token. Use HTTPS if possible.</source>
-        <translation>要通过未加密的 HTTP 登录吗？
+Someone on the network could read your sign-in or session token and replace the device public keys or other device information returned by Kanade. Stream media is still encrypted.
+
+Use HTTPS if possible.</source>
+        <translation>要使用未加密的 HTTP 登录并自动进行在线连接吗？
 
 %1
 
-网络中的其他人可能会截获你的授权或会话令牌。请尽量使用 HTTPS。</translation>
+网络中的其他人可能会读取你的登录令牌或会话令牌，并替换 Kanade 返回的设备公钥或其他设备信息。串流媒体仍然加密。
+
+请尽量使用 HTTPS。</translation>
     </message>
     <message>
         <source>Login</source>
@@ -4909,10 +4913,6 @@ Someone on the network could intercept your authorization or session token. Use 
 </context>
 <context>
     <name>KanadeConnectionDialog</name>
-    <message>
-        <source>Automatic online connections require an HTTPS Kanade address. Sign in again using HTTPS; a private network alone does not replace HTTPS.</source>
-        <translation>自动在线连接需要 HTTPS 格式的 Kanade 地址。请使用 HTTPS 重新登录；仅使用私有网络不能代替 HTTPS。</translation>
-    </message>
     <message>
         <source>Unnamed host</source>
         <translation>未命名主机</translation>

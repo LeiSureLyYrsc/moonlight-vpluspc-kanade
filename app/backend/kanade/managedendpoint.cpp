@@ -192,6 +192,7 @@ QString reasonToString(ValidationReason reason)
     case ValidationReason::OriginPathNotAllowed: return QStringLiteral("origin_path_not_allowed");
     case ValidationReason::OriginQueryNotAllowed: return QStringLiteral("origin_query_not_allowed");
     case ValidationReason::OriginFragmentNotAllowed: return QStringLiteral("origin_fragment_not_allowed");
+    case ValidationReason::OriginHttpConsentRequired: return QStringLiteral("http_consent_required");
     case ValidationReason::HostIdInvalid: return QStringLiteral("host_id_invalid");
     case ValidationReason::GrantIdInvalid: return QStringLiteral("grant_id_invalid");
     case ValidationReason::SessionIdInvalid: return QStringLiteral("session_id_invalid");
@@ -378,6 +379,28 @@ ValidationResult ManagedEndpointContext::validateApiOrigin(const QString& text,
     return ok();
 }
 
+ValidationResult ManagedEndpointContext::validateAuthorizedApiOrigin(const QString& origin,
+                                                                     const QString& confirmedHttpOrigin,
+                                                                     QString* canonicalOut)
+{
+    QString canonical;
+    const auto result = validateApiOrigin(origin, &canonical);
+    if (!result.ok()) {
+        return result;
+    }
+    if (canonical.startsWith(QLatin1String("http://"))) {
+        QString confirmed;
+        if (!validateApiOrigin(confirmedHttpOrigin, &confirmed).ok() || confirmed != canonical) {
+            return fail(ValidationReason::OriginHttpConsentRequired,
+                        "HTTP requires consent for the exact API origin");
+        }
+    }
+    if (canonicalOut) {
+        *canonicalOut = canonical;
+    }
+    return ok();
+}
+
 ValidationResult ManagedEndpointContext::validateHttpEndpoint(const QString& host, quint16 port)
 {
     if (host != loopbackHost()) {
@@ -481,7 +504,7 @@ ManagedEndpointContext::create(const ManagedEndpointSpec& spec,
                                ValidationResult& reason)
 {
     QString canonicalOrigin;
-    reason = validateApiOrigin(spec.apiOrigin, &canonicalOrigin);
+    reason = validateAuthorizedApiOrigin(spec.apiOrigin, spec.confirmedHttpOrigin, &canonicalOrigin);
     if (!reason.ok()) {
         return std::nullopt;
     }

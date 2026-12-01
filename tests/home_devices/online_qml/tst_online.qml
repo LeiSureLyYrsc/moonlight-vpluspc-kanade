@@ -190,27 +190,94 @@ TestCase {
         compare(code.text, "")
     }
 
-    function test_automatic_bootstrap_requires_https_in_both_entries_data() {
+    function test_http_consent_is_scoped_to_exact_origin_in_both_entries_data() {
         return [{ tag: "home", home: true }, { tag: "devices", home: false }]
     }
 
-    function test_automatic_bootstrap_requires_https_in_both_entries(data) {
-        KanadeController.blocker = "transport_bootstrap_https_required"
+    function test_http_consent_is_scoped_to_exact_origin_in_both_entries(data) {
+        KanadeController.origin = "http://kanade.example:8080"
+        KanadeController.confirmedHttpAddress = "http://kanade.example:8081"
         const source = stackView.push(data.home ? home : management, {}, StackView.Immediate)
         if (!data.home)
             mouseClick(control(source, "kanadeDeviceListTab"))
         mouseClick(control(source, data.home ? "homeOnlineConnect" : "managedDeviceConnect"))
         tryCompare(connection, "opened", true)
-        verify(control(connection.contentItem, "kanadeConnectionStatus").text.indexOf("HTTPS Kanade") !== -1)
+        verify(control(connection.contentItem, "kanadeConnectionStatus").text.indexOf("confirm this exact HTTP address") !== -1)
         compare(KanadeController.startCount, 0)
         compare(stackView.currentItem, source)
+        KanadeController.confirmedHttpAddress = "http://kanade.example:8080"
+        mouseClick(control(connection.contentItem, "kanadeConnectionRetry"))
+        compare(KanadeController.startCount, 1)
+        compare(KanadeController.loginCount, 0)
+    }
+
+    function test_http_sign_in_warns_before_login_and_defaults_to_cancel() {
+        KanadeController.authenticated = false
+        const source = stackView.push(management, {}, StackView.Immediate)
+        const field = control(source, "kanadeServiceAddress")
+        const signIn = control(source, "kanadeStartSignIn")
+        const dialog = findChild(source, "kanadeHttpConsent")
+        field.text = "HTTP://KANade.example/"
+        mouseClick(signIn)
+        tryCompare(dialog, "opened", true)
+        verify(dialog.text.indexOf("http://kanade.example:80") !== -1)
+        verify(dialog.text.indexOf("device public keys") !== -1)
+        verify(dialog.text.indexOf("Stream media is still encrypted") !== -1)
+        compare(KanadeController.loginCount, 0)
+        tryCompare(dialog.footer.standardButton(Dialog.Cancel), "activeFocus", true)
+        keyClick(Qt.Key_Return)
+        tryCompare(dialog, "visible", false)
+        compare(KanadeController.loginCount, 0)
+
+        field.text = "http://kanade.example:8080"
+        mouseClick(signIn)
+        tryCompare(dialog, "opened", true)
+        compare(dialog.endpoint, field.text)
+        keyClick(Qt.Key_Escape)
+        tryCompare(dialog, "visible", false)
+        compare(KanadeController.loginCount, 0)
+
+        mouseClick(signIn)
+        tryCompare(dialog, "opened", true)
+        field.text = "http://another.example:8080"
+        mouseClick(dialog.footer.standardButton(Dialog.Ok))
+        tryCompare(dialog, "visible", false)
+        compare(KanadeController.loginCount, 0)
+
+        field.text = "http://kanade.example:8080"
+        mouseClick(signIn)
+        tryCompare(dialog, "opened", true)
+        mouseClick(dialog.footer.standardButton(Dialog.Ok))
+        tryCompare(dialog, "visible", false)
+        compare(KanadeController.loginCount, 1)
+        compare(KanadeController.lastLoginAddress, "http://kanade.example:8080")
+        compare(KanadeController.confirmedHttpAddress, KanadeController.lastLoginAddress)
+    }
+
+    function test_invalid_http_does_not_fall_back_and_https_does_not_prompt() {
+        KanadeController.authenticated = false
+        const source = stackView.push(management, {}, StackView.Immediate)
+        const field = control(source, "kanadeServiceAddress")
+        const signIn = control(source, "kanadeStartSignIn")
+        const dialog = findChild(source, "kanadeHttpConsent")
+        field.text = "http://kanade.example/subpath"
+        mouseClick(signIn)
+        compare(dialog.visible, false)
+        compare(KanadeController.loginCount, 0)
+        field.text = "https://kanade.example"
+        mouseClick(signIn)
+        compare(dialog.visible, false)
+        compare(KanadeController.loginCount, 1)
+        compare(KanadeController.lastLoginAddress, "https://kanade.example")
+        compare(KanadeController.confirmedHttpAddress, "")
     }
 
     function test_transport_failures_data() {
         return [{ tag: "endpoint-timeout-on-home", code: "transport_endpoint_timeout", home: true, hint: "in time" },
                 { tag: "endpoint-invalid-on-devices", code: "transport_endpoint_invalid", home: false, hint: "could not verify" },
                 { tag: "no-route-on-home", code: "transport_route_unavailable", home: true, hint: "private overlay network" },
-                { tag: "transport-unavailable-on-devices", code: "transport_unavailable", home: false, hint: "Repair" }]
+                { tag: "transport-unavailable-on-devices", code: "transport_unavailable", home: false, hint: "Repair" },
+                { tag: "consent-required-during-attempt", code: "http_consent_required", home: true, hint: "confirm this exact HTTP address" }]
     }
 
     function test_transport_failures(data) {

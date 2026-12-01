@@ -226,6 +226,8 @@ public:
     // A bare HTTPS origin is preferred. Existing HTTP support requires the
     // exact normalized origin to have been explicitly confirmed by the user.
     Q_INVOKABLE void startBrowserLogin(const QString& serviceUrl, const QString& confirmedOrigin);
+    // Exact address to display in the HTTP prompt, including the effective port.
+    Q_INVOKABLE QString httpLoginConsentAddress(const QString& serviceUrl) const;
     Q_INVOKABLE void cancelBrowserLogin();
     Q_INVOKABLE void openAuthorizationPage();
 #ifdef KANADE_CONTROLLER_TEST

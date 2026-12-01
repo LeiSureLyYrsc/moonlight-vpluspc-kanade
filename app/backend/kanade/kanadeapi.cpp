@@ -111,14 +111,19 @@ bool KanadeApi::normalizeOrigin(const QString& serviceUrl, QUrl& originOut)
     return true;
 }
 
-bool KanadeApi::setOrigin(const QUrl& origin)
+bool KanadeApi::setOrigin(const QUrl& origin, const QUrl& confirmedHttpOrigin)
 {
     QUrl canonical;
     if (!normalizeOrigin(origin.toString(QUrl::FullyEncoded), canonical) || canonical != origin)
         return false;
+    QUrl confirmed;
+    if (origin.scheme() == QLatin1String("http") &&
+        (!normalizeOrigin(confirmedHttpOrigin.toString(QUrl::FullyEncoded), confirmed) || confirmed != origin))
+        return false;
     if (hasTokens() && origin != m_origin)
         return false; // cross-origin swap with live credentials: refuse
     m_origin = origin;
+    m_confirmedHttpOrigin = confirmed;
     return true;
 }
 
@@ -167,6 +172,12 @@ void KanadeApi::adoptTokenPair(const QJsonObject& tokenPair)
 
 void KanadeApi::clearTokens()
 {
+    m_confirmedHttpOrigin.clear();
+    clearTokenPair();
+}
+
+void KanadeApi::clearTokenPair()
+{
     m_accessToken.clear();
     m_refreshToken.clear();
     ++m_tokenEpoch;
@@ -203,6 +214,7 @@ void KanadeApi::del(const QString& path, Completion completion)
 void KanadeApi::logoutBestEffort(Completion completion)
 {
     if (m_accessToken.isEmpty() && m_refreshToken.isEmpty()) {
+        m_confirmedHttpOrigin.clear();
         if (completion)
             completion(Result{});
         return;
@@ -212,7 +224,7 @@ void KanadeApi::logoutBestEffort(Completion completion)
     // network, and once the tokens are gone no later reply can change state.
     const QString access = m_accessToken;
     const QString refresh = m_refreshToken;
-    clearTokens(); // bumps m_tokenEpoch
+    clearTokenPair(); // bumps m_tokenEpoch; preserve consent only for the logout request
 
     QJsonObject body;
     if (!refresh.isEmpty())
@@ -230,7 +242,8 @@ void KanadeApi::logoutBestEffort(Completion completion)
                     if (completion)
                         completion(result);
                 },
-                access);
+                 access);
+    m_confirmedHttpOrigin.clear();
 }
 
 void KanadeApi::abortAll()
@@ -307,7 +320,8 @@ void KanadeApi::sendRequest(const QByteArray& method, const QString& path,
         deliver(completion, early);
         return;
     }
-    if (!m_origin.isValid() || (m_origin.scheme() != QLatin1String("https") && m_origin.scheme() != QLatin1String("http"))) {
+    if (!m_origin.isValid() || (m_origin.scheme() != QLatin1String("https") &&
+        (m_origin.scheme() != QLatin1String("http") || m_confirmedHttpOrigin != m_origin))) {
         early.kind = ErrorKind::InvalidOrigin;
         deliver(completion, early);
         return;

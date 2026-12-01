@@ -232,7 +232,7 @@ FocusScope {
     }
 
     function submitLogin() {
-        if (KanadeController.busy) {
+        if (KanadeController.busy || page.authenticated || httpConsentDialog.visible) {
             return
         }
 
@@ -247,7 +247,12 @@ FocusScope {
         urlError.visible = false
 
         if (/^http:\/\//i.test(url)) {
-            httpConsentDialog.endpoint = url
+            const address = KanadeController.httpLoginConsentAddress(url)
+            if (address === "") {
+                urlError.visible = true
+                return
+            }
+            httpConsentDialog.endpoint = address
             httpConsentDialog.open()
             return
         }
@@ -657,6 +662,7 @@ FocusScope {
 
                             HardTextField {
                                 id: urlField
+                                objectName: "kanadeServiceAddress"
                                 width: Math.min(parent.width, 420)
                                 placeholderText: "https://kanade.example.com"
                                 inputMethodHints: Qt.ImhUrlCharactersOnly
@@ -701,6 +707,7 @@ FocusScope {
                             spacing: Theme.spaceSm
 
                             HardButton {
+                                objectName: "kanadeStartSignIn"
                                 text: qsTr("Start sign-in")
                                 primary: true
                                 visible: !page.loginInFlight
@@ -1236,12 +1243,14 @@ FocusScope {
 
     NavigableMessageDialog {
         id: httpConsentDialog
+        objectName: "kanadeHttpConsent"
         property string endpoint: ""
         standardButtons: Dialog.Ok | Dialog.Cancel
         textFormat: Text.PlainText
-        text: qsTr("Sign in over unencrypted HTTP?\n\n%1\n\nSomeone on the network could intercept your authorization or session token. Use HTTPS if possible.").arg(endpoint)
+        text: qsTr("Use unencrypted HTTP for sign-in and automatic online connections?\n\n%1\n\nSomeone on the network could read your sign-in or session token and replace the device public keys or other device information returned by Kanade. Stream media is still encrypted.\n\nUse HTTPS if possible.").arg(endpoint)
         onAccepted: {
-            if (!KanadeController.busy && endpoint !== "" && urlField.text.trim() === endpoint) {
+            if (!KanadeController.busy && !page.authenticated && endpoint !== "" &&
+                    KanadeController.httpLoginConsentAddress(urlField.text.trim()) === endpoint) {
                 KanadeController.startBrowserLogin(endpoint, endpoint)
             }
         }

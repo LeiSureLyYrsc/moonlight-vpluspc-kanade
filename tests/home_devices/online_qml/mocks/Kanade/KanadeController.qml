@@ -34,6 +34,9 @@ QtObject {
     property int cancelCount: 0
     property int pairCount: 0
     property int refreshCount: 0
+    property int loginCount: 0
+    property string lastLoginAddress: ""
+    property string confirmedHttpAddress: ""
     property QtObject fixtureSession: QtObject {}
     signal onlineChanged()
     signal nativeChanged()
@@ -52,6 +55,9 @@ QtObject {
         cancelCount = 0
         pairCount = 0
         refreshCount = 0
+        loginCount = 0
+        lastLoginAddress = ""
+        confirmedHttpAddress = ""
         onlineState = "idle"
         onlineStopReason = ""
         onlineErrorCode = ""
@@ -62,7 +68,19 @@ QtObject {
         nativePin = ""
     }
     function onlineStartBlocker(grant, host) {
-        return grant === "grant-1" && host === "host-1" ? blocker : "peer_key_unavailable"
+        if (grant !== "grant-1" || host !== "host-1")
+            return "peer_key_unavailable"
+        return blocker || (origin.indexOf("http://") === 0 &&
+                           confirmedHttpAddress !== httpLoginConsentAddress(origin) ? "http_consent_required" : "")
+    }
+    function httpLoginConsentAddress(url) {
+        const match = /^http:\/\/([a-z0-9.-]+)(?::([1-9][0-9]*))?\/?$/i.exec(url)
+        return match ? "http://" + match[1].toLowerCase() + ":" + (match[2] || "80") : ""
+    }
+    function startBrowserLogin(url, confirmed) {
+        loginCount++
+        lastLoginAddress = url
+        confirmedHttpAddress = confirmed
     }
     function startOnlineSessionForGrant(grant, host) {
         lastGrant = grant

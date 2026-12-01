@@ -84,6 +84,26 @@ private slots:
         }
     }
 
+    void httpContextRequiresExactConsent()
+    {
+        auto spec = validSpec();
+        spec.apiOrigin = QStringLiteral("http://kanade.example:8080");
+        ValidationResult reason;
+        QVERIFY(!makeContext(spec, reason));
+        QCOMPARE(int(reason.reason), int(ValidationReason::OriginHttpConsentRequired));
+        spec.confirmedHttpOrigin = QStringLiteral("http://kanade.example:80");
+        QVERIFY(!makeContext(spec, reason));
+        spec.confirmedHttpOrigin = QStringLiteral("https://kanade.example:8080");
+        QVERIFY(!makeContext(spec, reason));
+        spec.confirmedHttpOrigin = QStringLiteral("HTTP://Kanade.Example:8080/");
+        const auto context = makeContext(spec, reason);
+        QVERIFY(context.has_value());
+        QCOMPARE(context->apiOrigin(), spec.apiOrigin);
+        spec.apiOrigin = QStringLiteral("http://kanade.example");
+        spec.confirmedHttpOrigin = QStringLiteral("http://kanade.example:80");
+        QVERIFY(makeContext(spec, reason).has_value());
+    }
+
     void nonCanonicalOriginRejected()
     {
         struct Case {

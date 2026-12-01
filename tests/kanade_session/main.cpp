@@ -251,7 +251,9 @@ private slots:
         Harness h;
 
         // Bad values are refused and change nothing.
-        QVERIFY(h.session.setServerOrigin(QUrl(QStringLiteral("http://kanade.example:443"))));
+        const QUrl http(QStringLiteral("http://kanade.example:443"));
+        QVERIFY(!h.session.setServerOrigin(http));
+        QVERIFY(h.session.setServerOrigin(http, http));
         QCOMPARE(h.session.origin(), QStringLiteral("http://kanade.example:443"));
         QVERIFY(h.session.setServerOrigin(QUrl(kOrigin)));
         QVERIFY(!h.session.setServerOrigin(QUrl(QStringLiteral("ftp://kanade.example"))));
@@ -399,24 +401,57 @@ private slots:
         QCOMPARE(h.authorizedCount, qint64(0));
     }
 
-    void plaintextRequiresProvisionedPeer()
+    void plaintextRequiresExactConsentEvenForProvisionedPeer()
     {
         using Session = Kanade::KanadeSession;
         const QUrl origin(QStringLiteral("http://kanade.example:8080"));
         Harness automatic;
-        QVERIFY(automatic.session.setServerOrigin(origin));
+        QVERIFY(!automatic.session.setServerOrigin(origin));
+        QVERIFY(!automatic.session.setServerOrigin(origin, QUrl(QStringLiteral("http://kanade.example"))));
+        QVERIFY(!automatic.session.setServerOrigin(origin, QUrl(QStringLiteral("https://kanade.example:8080"))));
+        QVERIFY(automatic.session.setServerOrigin(origin, QUrl(QStringLiteral("HTTP://Kanade.Example:8080/"))));
         auto target = automatic.session.expectedTarget();
         target.hostInstallationId.clear();
         target.hostKeyVersion = 0;
         target.discoverHostIdentity = true;
         QVERIFY(automatic.session.setExpectedTarget(target));
         automatic.session.start(kGrantA);
-        QVERIFY(automatic.transport.requests.isEmpty());
+        QCOMPARE(automatic.transport.requests.size(), 1);
+        QCOMPARE(automatic.transport.requests.at(0).origin, origin.toString());
+        SnapshotFields fresh{ kGrantA, kHostId, kOtherHostInst, 9, 3 };
+        automatic.transport.deliver(1, httpReply(201, offeredBody(kServerTime, kServerTime - 3, fresh)));
+        QCOMPARE(automatic.session.lockedTarget().hostInstallationId, kOtherHostInst);
+        QCOMPARE(automatic.session.lockedTarget().hostKeyVersion, 9);
+        fresh.hostKeyVersion = 10;
+        automatic.transport.deliver(2, httpReply(200, activeBody(kServerTime, kServerTime + 90,
+                                                                 kServerTime - 3, fresh)));
+        QCOMPARE(int(automatic.session.state()), int(Session::State::Failed));
+        QCOMPARE(automatic.authorizedCount, qint64(0));
+        const auto requestCount = automatic.transport.requests.size();
+        automatic.session.start(kGrantA);
+        QCOMPARE(automatic.transport.requests.size(), requestCount); // terminal reset requires fresh setup
 
-        // A provisioned peer keeps its independent key pin. HTTP consent is
-        // checked by the controller before reaching this state machine.
+        Harness accepted;
+        QVERIFY(accepted.session.setServerOrigin(origin, origin));
+        QVERIFY(accepted.session.setExpectedTarget(target));
+        accepted.session.start(kGrantA);
+        fresh.hostKeyVersion = 9;
+        accepted.transport.deliver(1, httpReply(201, offeredBody(kServerTime, kServerTime - 3, fresh)));
+        accepted.transport.deliver(2, httpReply(200, activeBody(kServerTime, kServerTime + 90,
+                                                                kServerTime - 3, fresh)));
+        QCOMPARE(int(accepted.session.state()), int(Session::State::Active));
+        QCOMPARE(accepted.authorizedCount, qint64(1));
+        QVERIFY(!accepted.session.activationConfirmed());
+
         Harness provisioned;
-        QVERIFY(provisioned.session.setServerOrigin(origin));
+        QVERIFY(!provisioned.session.setServerOrigin(origin));
+        QVERIFY(provisioned.session.setServerOrigin(QUrl(QStringLiteral("http://kanade.example")),
+                                                     QUrl(QStringLiteral("http://kanade.example:80"))));
+        provisioned.session.logout();
+        QVERIFY(provisioned.session.setAccessToken(QStringLiteral("new-token")));
+        provisioned.session.start(kGrantA);
+        QVERIFY(provisioned.transport.requests.isEmpty());
+        QVERIFY(provisioned.session.setServerOrigin(origin, origin));
         provisioned.session.start(kGrantA);
         provisioned.transport.deliver(1, httpReply(201, offeredBody(kServerTime, kServerTime - 3)));
         QCOMPARE(int(provisioned.session.state()), int(Session::State::Offering));

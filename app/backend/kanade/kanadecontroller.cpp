@@ -250,7 +250,7 @@ QString KanadeController::identityRoot() const
 
 QString KanadeController::originString(const QUrl& origin)
 {
-    return origin.isValid() ? origin.toString() : QString();
+    return origin.isValid() ? origin.toString(QUrl::FullyEncoded) : QString();
 }
 
 QString KanadeController::origin() const
@@ -378,6 +378,15 @@ void KanadeController::endSession(bool remoteBestEffort)
 // Public operations
 // ---------------------------------------------------------------------------
 
+QString KanadeController::httpLoginConsentAddress(const QString& serviceUrl) const
+{
+    QUrl origin;
+    if (!KanadeApi::normalizeOrigin(serviceUrl, origin) || origin.scheme() != QLatin1String("http"))
+        return {};
+    origin.setPort(origin.port(80));
+    return origin.toString(QUrl::FullyEncoded);
+}
+
 void KanadeController::startBrowserLogin(const QString& serviceUrl, const QString& confirmedOrigin)
 {
     if (!m_supported || busy() || m_authenticated)
@@ -394,7 +403,7 @@ void KanadeController::startBrowserLogin(const QString& serviceUrl, const QStrin
     endSession(false);
     setErrorCode({});
     createApiIfNeeded();
-    if (!m_api->setOrigin(origin)) {
+    if (!m_api->setOrigin(origin, confirmed)) {
         setErrorCode(QStringLiteral("origin_mismatch"));
         return;
     }
@@ -646,8 +655,8 @@ void KanadeController::loginWithHttpConsent(const QString& serviceUrl, const QSt
     }
 
     // No network or identity operation is allowed before this one-shot check.
+    QUrl confirmed;
     if (origin.scheme() == QLatin1String("http") || !confirmedOrigin.isEmpty()) {
-        QUrl confirmed;
         if (!KanadeApi::normalizeOrigin(confirmedOrigin, confirmed) || confirmed != origin) {
             setErrorCode(QStringLiteral("insecure_origin"));
             return;
@@ -658,7 +667,7 @@ void KanadeController::loginWithHttpConsent(const QString& serviceUrl, const QSt
     setErrorCode(QString());
 
     createApiIfNeeded();
-    if (!m_api->setOrigin(origin)) {
+    if (!m_api->setOrigin(origin, confirmed)) {
         // Refused because usable credentials are still held: fail closed
         // rather than re-point them at another host.
         setErrorCode(QStringLiteral("origin_mismatch"));
@@ -1094,8 +1103,15 @@ void KanadeController::adoptDeviceTokens(const QJsonObject& tokenPair, quint64 g
     // The account token family is no longer needed: revoke it best-effort
     // BEFORE adopting the device credential (the request uses a snapshot, so it
     // cannot affect the new tokens).
-    if (m_api->hasTokens())
+    if (m_api->hasTokens()) {
         m_api->logoutBestEffort();
+        // This rotates credentials within the same login, not to a different
+        // origin. Only the still-current login's explicit consent may reopen it.
+        if (!m_api->setOrigin(origin, m_confirmedHttpOrigin)) {
+            failBrowserLogin(QStringLiteral("origin_mismatch"));
+            return;
+        }
+    }
     m_api->adoptTokenPair(tokenPair);
 
     // Final gate: the device token must resolve to this very installation.
@@ -1601,8 +1617,13 @@ QString onlineStateToken(Kanade::KanadeSession::State state)
 } // namespace
 
 bool KanadeController::configureManagedRuntime(const Kanade::ManagedRuntimeConfig& config,
-                                               QString* reason)
+                                                QString* reason)
 {
+    if (m_onlineSession) {
+        if (reason != nullptr)
+            *reason = QStringLiteral("session_busy");
+        return false;
+    }
     Kanade::ManagedRuntimeValidation validation;
     if (!Kanade::validateManagedRuntimeConfig(config, validation)) {
         if (reason != nullptr) {
@@ -1622,9 +1643,14 @@ bool KanadeController::configureManagedRuntime(const Kanade::ManagedRuntimeConfi
 }
 
 bool KanadeController::configureManagedRuntimeFromFile(const QString& approvedRoot,
-                                                       const QString& configFilePath,
-                                                       QString* reason)
+                                                        const QString& configFilePath,
+                                                        QString* reason)
 {
+    if (m_onlineSession) {
+        if (reason != nullptr)
+            *reason = QStringLiteral("session_busy");
+        return false;
+    }
     Kanade::ManagedRuntimeConfig config;
     Kanade::ManagedRuntimeValidation validation;
     if (!Kanade::loadManagedRuntimeConfig(approvedRoot, configFilePath, config, validation)) {
@@ -1899,11 +1925,6 @@ QString KanadeController::onlineStartBlocker(const QString& grantId, const QStri
     if (!originBlocker.isEmpty()) {
         return originBlocker;
     }
-    if (!m_runtimeConfigured && m_api->origin().scheme() != QStringLiteral("https")) {
-        // Only a provisioned manifest can independently authenticate the
-        // host key over an explicitly consented plaintext control channel.
-        return QStringLiteral("transport_bootstrap_https_required");
-    }
     if (!selectedRowMatchesRuntime(grantId, hostId)) {
         return QStringLiteral("peer_key_unavailable");
     }
@@ -1983,7 +2004,7 @@ void KanadeController::startOnlineSessionForGrant(const QString& grantId, const 
 
     Kanade::KanadeSession::Timing timing;
     m_onlineSession->setTiming(timing);
-    if (!m_onlineSession->setServerOrigin(m_api->origin())) {
+    if (!m_onlineSession->setServerOrigin(m_api->origin(), m_confirmedHttpOrigin)) {
         failOnline(QStringLiteral("runtime_unconfigured"), Kanade::KanadeSession::StopReason::ProtocolError);
         return;
     }
@@ -2118,6 +2139,11 @@ void KanadeController::teardownOnline(bool remoteBestEffort,
         session->disconnect(this);
         session->deleteLater();
     }
+    if (m_productRun) {
+        // Drop the peer key learned from Kanade; a new run must bootstrap its own.
+        m_runtime = {};
+        m_productRun = false;
+    }
 
     // 5. Reset the QML-facing native bridge state and drop OUR reference.  The
     //    guard was already revoked in step 2 (lock-free); a worker still inside
@@ -2150,6 +2176,7 @@ void KanadeController::bindNativeRun()
 
     Kanade::ManagedEndpointSpec spec;
     spec.apiOrigin = m_runtime.apiOrigin;
+    spec.confirmedHttpOrigin = originString(m_confirmedHttpOrigin);
     spec.hostId = m_runtime.hostId;
     spec.grantId = m_onlineGrantId;
     spec.sessionId = m_onlineSession->sessionId();
@@ -2758,7 +2785,8 @@ void KanadeController::onOnlineAuthorized()
 void KanadeController::discoverTransportEndpoint(const QString& runId, qint64 deadline)
 {
     using StopReason = Kanade::KanadeSession::StopReason;
-    if (!m_api || !m_onlineSession || m_onlineRunId != runId || !m_onlineSession->hasValidLease())
+    if (!m_api || !m_onlineSession || m_onlineRunId != runId || !m_onlineSession->hasValidLease() ||
+        !m_runtime.hostPublicKey.isEmpty())
         return;
     if (Kanade::managedMonotonicNowMs() >= deadline) {
         failOnline(QStringLiteral("transport_endpoint_timeout"), StopReason::ProtocolError);
@@ -2767,7 +2795,8 @@ void KanadeController::discoverTransportEndpoint(const QString& runId, qint64 de
     const QString path = QStringLiteral("/v1/sessions/") + m_onlineSession->sessionId() +
                          QStringLiteral("/transport-endpoint");
     m_api->get(path, [this, runId, deadline, path](const KanadeApi::Result& result) {
-        if (!m_onlineSession || m_onlineRunId != runId || !m_onlineSession->hasValidLease())
+        if (!m_onlineSession || m_onlineRunId != runId || !m_onlineSession->hasValidLease() ||
+            !m_runtime.hostPublicKey.isEmpty())
             return;
         const QJsonValue peerValue = result.body.value(QStringLiteral("peer"));
         if (result.kind == KanadeApi::ErrorKind::None && peerValue.isNull()) {
@@ -2803,6 +2832,8 @@ void KanadeController::discoverTransportEndpoint(const QString& runId, qint64 de
         const int localPort = QRandomGenerator::system()->bounded(49152, 65536);
         m_runtime.hostInstallationId = locked.hostInstallationId;
         m_runtime.hostKeyVersion = locked.hostKeyVersion;
+        // Trust the control plane's key once for this run (including explicitly
+        // consented HTTP). QUIC still verifies the peer against this exact key.
         m_runtime.hostPublicKey = key;
         m_runtime.hostAppVersion = version;
         m_runtime.peerQuic = {address, quint16(port)};

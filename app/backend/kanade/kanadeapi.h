@@ -105,7 +105,8 @@ public:
     // plan forbids.  Callers must logout()/abortAll() + clearTokens() first.
     // Returns false (and leaves the origin unchanged) when refused.
     // Does not perform generation bookkeeping: the caller owns that.
-    bool setOrigin(const QUrl& origin);
+    // HTTP additionally requires a separately confirmed, matching origin.
+    bool setOrigin(const QUrl& origin, const QUrl& confirmedHttpOrigin = QUrl());
     QUrl origin() const;
 
     // Defaults to QSslConfiguration::defaultConfiguration() (system trust).
@@ -181,9 +182,11 @@ private:
     void startRefresh();
     void finishRefresh(const Result& result);
     void flushRefreshWaiters(bool success, const Result& failure);
+    void clearTokenPair();
 
     QNetworkAccessManager* m_nam = nullptr;
     QUrl m_origin;
+    QUrl m_confirmedHttpOrigin;
     QSslConfiguration m_sslConfiguration;
     int m_timeoutMs = kDefaultTimeoutMs;
     qint64 m_maxBodyBytes = kDefaultMaxBodyBytes;

@@ -1,4 +1,5 @@
 #include "kanaderuntime.h"
+#include "managedendpoint.h"
 
 #include <QDir>
 #include <QFileInfo>
@@ -941,10 +942,13 @@ bool loadManagedRuntimeConfig(const QString& configRoot, const QString& configFi
 QString managedOriginBlocker(const QString& pinned, const QString& authenticated,
                              const QString& confirmedHttp)
 {
-    if (authenticated.isEmpty() || pinned != authenticated) {
+    QString normalizedPinned, normalizedAuthenticated;
+    if (!ManagedEndpointContext::validateApiOrigin(pinned, &normalizedPinned).ok() ||
+        !ManagedEndpointContext::validateApiOrigin(authenticated, &normalizedAuthenticated).ok() ||
+        normalizedPinned != normalizedAuthenticated) {
         return QStringLiteral("origin_mismatch");
     }
-    if (authenticated.startsWith(QStringLiteral("http://")) && confirmedHttp != authenticated) {
+    if (!ManagedEndpointContext::validateAuthorizedApiOrigin(normalizedAuthenticated, confirmedHttp, nullptr).ok()) {
         return QStringLiteral("http_consent_required");
     }
     return {};

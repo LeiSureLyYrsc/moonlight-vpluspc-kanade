@@ -113,16 +113,18 @@ bool KanadeSession::isLive() const
         || m_state == State::Closing;
 }
 
-bool KanadeSession::setServerOrigin(const QUrl& origin)
+bool KanadeSession::setServerOrigin(const QUrl& origin, const QUrl& confirmedHttpOrigin)
 {
     if (isLive()) {
         return false;
     }
     QString canonical;
-    if (!ManagedEndpointContext::validateApiOrigin(origin.toString(), &canonical).ok()) {
+    if (!ManagedEndpointContext::validateAuthorizedApiOrigin(origin.toString(QUrl::FullyEncoded),
+            confirmedHttpOrigin.toString(QUrl::FullyEncoded), &canonical).ok()) {
         return false;
     }
     m_origin = canonical;
+    m_confirmedHttpOrigin = canonical.startsWith(QLatin1String("http://")) ? canonical : QString();
     return true;
 }
 
@@ -232,11 +234,12 @@ bool KanadeSession::offerStillValid() const
 bool KanadeSession::configurationComplete() const
 {
     return !m_origin.isEmpty()
+        && (!m_origin.startsWith(QLatin1String("http://")) || m_confirmedHttpOrigin == m_origin)
         && ManagedEndpointContext::isCanonicalUuid4(m_installationId)
         && (!m_accessToken.isEmpty() || m_transportProvidesCredentials)
         && ManagedEndpointContext::isCanonicalUuid4(m_target.hostId)
-        && (m_target.discoverHostIdentity ? m_origin.startsWith(QStringLiteral("https://"))
-            : (ManagedEndpointContext::isCanonicalUuid4(m_target.hostInstallationId) && m_target.hostKeyVersion >= 1))
+        && (m_target.discoverHostIdentity ||
+            (ManagedEndpointContext::isCanonicalUuid4(m_target.hostInstallationId) && m_target.hostKeyVersion >= 1))
         && m_target.clientKeyVersion >= 1;
 }
 
@@ -266,6 +269,7 @@ void KanadeSession::stopTimers()
 
 void KanadeSession::failTerminal(StopReason reason, const QString& serverCode)
 {
+    m_confirmedHttpOrigin.clear();
     ++m_generation; // every late reply from here on is stale
     abortInFlight();
     stopTimers();
@@ -284,6 +288,7 @@ void KanadeSession::failTerminal(StopReason reason, const QString& serverCode)
 
 void KanadeSession::closeTerminal(StopReason reason)
 {
+    m_confirmedHttpOrigin.clear();
     ++m_generation;
     abortInFlight();
     stopTimers();
@@ -299,6 +304,7 @@ void KanadeSession::closeTerminal(StopReason reason)
 
 void KanadeSession::finalizeClosed()
 {
+    m_confirmedHttpOrigin.clear();
     stopTimers();
     abortInFlight();
     m_leaseMonoDeadlineMs = -1;
@@ -391,6 +397,7 @@ void KanadeSession::cancel()
 
 void KanadeSession::logout()
 {
+    m_confirmedHttpOrigin.clear();
     if (!isLive()) {
         m_accessToken.clear();
         return;

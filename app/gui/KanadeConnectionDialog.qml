@@ -168,7 +168,6 @@ Dialog {
         case "identity_unavailable": return qsTr("Sign in to the account used to set up online mode on this PC.")
         case "origin_mismatch": return qsTr("Sign in to the service address configured for this installation.")
         case "http_consent_required": return qsTr("Sign in again and explicitly confirm this exact HTTP address before connecting.")
-        case "transport_bootstrap_https_required": return qsTr("Automatic online connections require an HTTPS Kanade address. Sign in again using HTTPS; a private network alone does not replace HTTPS.")
         case "peer_key_unavailable": return qsTr("This device does not match the online setup. Refresh Devices or ask your administrator to check the host setup.")
         case "session_busy": return qsTr("An online session is still running or closing. Wait and try again.")
         default: return qsTr("This installation does not support the online connection. Check Account overview for setup details.")
@@ -185,7 +184,7 @@ Dialog {
         case "transport_unverified":
         case "transport_protocol_error": return qsTr("Moonlight could not verify the online transport. Update both Moonlight and Sunshine and try again.")
         case "transport_unavailable":
-        case "transport_bootstrap_https_required":
+        case "http_consent_required":
         case "transport_abi_mismatch": return blockerText(code)
         default: return ""
         }
@@ -203,8 +202,6 @@ Dialog {
             case "offer_expired": return qsTr("The host did not answer in time. Check that Sunshine and its online mode are running.")
             case "lease_expired": return qsTr("The online session expired. Try connecting again.")
             }
-            if (controller.onlineErrorCode === "http_consent_required")
-                return blockerText(controller.onlineErrorCode)
             return onlineState === "closing" ? qsTr("Ending the online session…")
                                        : qsTr("The online session ended. Check that the host is online and try again.")
         }

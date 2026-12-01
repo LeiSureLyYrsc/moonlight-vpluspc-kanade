@@ -145,6 +145,33 @@ void testControllerIsClosedWhenStorageIsNotProven()
     check(false, "kanade_control_test must not define KANADE_ENABLE_WIN32_IDENTITY");
 #endif
     KanadeController controller(QStringLiteral("D:/tmp/opencode-temp/kanade-test-root"));
+    const QString defaultHttp = QStringLiteral(" HTTP://Kanade.Example.TEST/ ");
+    const QString explicitHttp = QStringLiteral("http://kanade.example.test:8080");
+    const QString defaultConsent = controller.httpLoginConsentAddress(defaultHttp);
+    const QString explicitConsent = controller.httpLoginConsentAddress(explicitHttp);
+    check(defaultConsent == QStringLiteral("http://kanade.example.test:80"),
+          "HTTP confirmation displays the effective default port");
+    check(explicitConsent == explicitHttp, "HTTP confirmation keeps the explicit port");
+    check(controller.httpLoginConsentAddress(QStringLiteral("https://kanade.example.test")).isEmpty(),
+          "HTTPS does not produce an HTTP prompt");
+    check(controller.httpLoginConsentAddress(QStringLiteral("http://kanade.example.test/api")).isEmpty(),
+          "invalid HTTP does not produce a consent address");
+    QUrl actualOrigin, shownOrigin, otherPort;
+    check(KanadeApi::normalizeOrigin(defaultHttp, actualOrigin)
+              && KanadeApi::normalizeOrigin(defaultConsent, shownOrigin) && actualOrigin == shownOrigin,
+          "reauthorizing displayed default port round-trips to the login origin");
+    check(KanadeApi::normalizeOrigin(explicitConsent, otherPort) && actualOrigin != otherPort,
+          "different port cannot authorize the login origin");
+    KanadeApi api;
+    check(!api.setOrigin(actualOrigin), "API refuses HTTP without consent even when called directly");
+    check(!api.setOrigin(actualOrigin, otherPort), "API refuses wrong-port consent");
+    check(api.setOrigin(actualOrigin, QUrl(defaultConsent)), "API accepts matching effective port");
+    api.clearTokens();
+    bool rejectedBeforeSend = false;
+    api.post(QStringLiteral("/v1/device-grants"), {}, false, [&](const KanadeApi::Result& result) {
+        rejectedBeforeSend = result.kind == KanadeApi::ErrorKind::InvalidOrigin;
+    });
+    check(rejectedBeforeSend, "login reset revokes plaintext even for unauthenticated API requests");
     check(!controller.supported(),
           "controller reports unsupported while the Win32 storage proof is disabled");
     check(!controller.authenticated(), "controller starts unauthenticated");
@@ -382,6 +409,9 @@ void testManagedOriginConsent()
     const QString otherPort = QStringLiteral("http://192.168.1.8:8081");
     const QString https = QStringLiteral("https://192.168.1.8:8080");
     check(managedOriginBlocker(http, http, http).isEmpty(), "matching authenticated and confirmed HTTP permitted");
+    const QString defaultHttp = QStringLiteral("http://kanade.example");
+    check(managedOriginBlocker(defaultHttp, defaultHttp, QStringLiteral("HTTP://Kanade.Example:80/")).isEmpty(),
+          "managed gate compares the effective HTTP port after normalization");
     check(managedOriginBlocker(http, http, {}) == QStringLiteral("http_consent_required"), "manifest is not HTTP consent");
     check(managedOriginBlocker(http, http, otherPort) == QStringLiteral("http_consent_required"), "different HTTP port is not consent");
     check(managedOriginBlocker(http, otherPort, otherPort) == QStringLiteral("origin_mismatch"), "consent cannot override manifest pin");

@@ -169,8 +169,8 @@ bool isExactPortGroup(const quint16* ports, const quint16 (&expected)[3]);
 bool isCanonicalEd25519PublicKey(const QByteArray& base64Text);
 // Strict canonical UUID4 (lowercase, version nibble 4, variant 8..b).
 bool isCanonicalUuid4Text(const QString& text);
-// Canonical bare HTTPS origin ("https://host[:port]", no path/query/fragment,
-// port omitted iff 443).  On success writes the canonical spelling.
+// Bare HTTP(S) manifest origin, no path/query/fragment, with the scheme's
+// default port omitted in the result. This validates syntax, not consent.
 bool canonicalHttpsOrigin(const QString& text, QString* canonicalOut);
 // The supplied strings must come from the authenticated API origin and the
 // in-memory consent recorded by login, not by reading the manifest.

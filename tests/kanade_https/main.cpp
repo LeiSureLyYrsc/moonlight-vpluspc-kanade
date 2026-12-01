@@ -444,6 +444,29 @@ void KanadeHttpsTest::apiNeverFollowsRedirect()
     QVERIFY(!KanadeApi::tokenPairIsUsable(login.result.body));
     QCOMPARE(server.requestCount(), 1);
     QCOMPARE(server.requestCountFor(QByteArrayLiteral("GET"), QStringLiteral("/v1/auth/me")), 0);
+
+    MockKanadeServer plaintext;
+    QVERIFY(plaintext.listenPlain());
+    const QString plaintextUrl = plaintext.origin().toString() + QStringLiteral("/v1/auth/me");
+    server.redirectNextLoginTo(plaintextUrl);
+    SyncCall downgrade;
+    api.post(QStringLiteral("/v1/auth/login"), {}, false, downgrade.completion());
+    QVERIFY(downgrade.wait());
+    QCOMPARE(kindOf(downgrade.result), int(KanadeApi::ErrorKind::Redirect));
+    QCOMPARE(plaintext.requestCount(), 0);
+
+    MockKanadeServer other;
+    QVERIFY(other.listenPlain());
+    plaintext.redirectNextLoginTo(other.origin().toString() + QStringLiteral("/v1/auth/me"));
+    QUrl consented;
+    QVERIFY(KanadeApi::normalizeOrigin(plaintext.origin().toString(), consented));
+    QVERIFY(api.setOrigin(consented, consented));
+    SyncCall crossPort;
+    api.post(QStringLiteral("/v1/auth/login"), {}, false, crossPort.completion());
+    QVERIFY(crossPort.wait());
+    QCOMPARE(kindOf(crossPort.result), int(KanadeApi::ErrorKind::Redirect));
+    QCOMPARE(plaintext.requestCount(), 1);
+    QCOMPARE(other.requestCount(), 0);
 }
 
 void KanadeHttpsTest::apiRefusesCrossOriginSwapWithLiveTokens()
@@ -759,7 +782,7 @@ void KanadeHttpsTest::controllerRequiresExactHttpConsent()
     const QString origin = server.origin().toString();
     controller.startBrowserLogin(origin, QString());
     QCOMPARE(controller.errorCode(), QStringLiteral("insecure_origin"));
-    controller.startBrowserLogin(origin, other.origin().toString());
+    controller.startBrowserLogin(origin, controller.httpLoginConsentAddress(other.origin().toString()));
     QCOMPARE(controller.errorCode(), QStringLiteral("insecure_origin"));
     QVERIFY(!controller.busy());
     QCoreApplication::processEvents();
@@ -767,7 +790,7 @@ void KanadeHttpsTest::controllerRequiresExactHttpConsent()
     QCOMPARE(other.requestCount(), 0);
     QVERIFY(!QDir(root.path()).exists());
     server.approveDeviceGrant();
-    controller.startBrowserLogin(origin, origin);
+    controller.startBrowserLogin(origin, controller.httpLoginConsentAddress(origin));
     QVERIFY(waitUntil([&]() { return !controller.busy(); }, 30000));
     QCOMPARE(server.requestCountFor(QByteArrayLiteral("POST"), QStringLiteral("/v1/device-grants")), 1);
     QVERIFY2(controller.authenticated(), qPrintable(controller.errorCode()));

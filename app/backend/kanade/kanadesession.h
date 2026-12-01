@@ -23,7 +23,8 @@
 // src/kanade/api/sessions.py (+ persistence/sessions.py).
 //
 // Wire contract (must match the server exactly):
-//   * Base URL is the configured HTTPS origin; all paths below are absolute
+//   * Base URL is the configured HTTPS origin or the explicitly confirmed HTTP
+//     origin; all paths below are absolute
 //     and mounted under "/v1" (see Kanade src/kanade/main.py).  Every outgoing
 //     request carries that normalized origin, so a transport can never pair a
 //     request with a different peer.
@@ -141,7 +142,7 @@ Q_DECLARE_METATYPE(Kanade::KanadeHttpReply)
 
 namespace Kanade {
 
-// Injectable async HTTPS sender.  Implemented by the controller lane with
+// Injectable async API sender. Implemented by the controller lane with
 // QNetworkAccessManager (or equivalent) and by tests with a fake.  send()
 // returns an opaque tag; every started request eventually produces exactly
 // one finished() emission unless abort() was called for it.  Callbacks are
@@ -225,7 +226,7 @@ public:
 
     // Accepts a canonical HTTP(S) origin and stores its normalized form.
     // Callers enforce exact HTTP consent; discovery additionally requires TLS.
-    bool setServerOrigin(const QUrl& origin);
+    bool setServerOrigin(const QUrl& origin, const QUrl& confirmedHttpOrigin = QUrl());
     bool setInstallationId(const QString& installationId); // canonical UUID4
     bool setAccessToken(const QString& token);             // memory-only
     // True when the transport itself attaches the credential (and this object
@@ -446,7 +447,8 @@ private:
 
     KanadeHttpTransport* m_transport;
     bool m_transportProvidesCredentials = false;
-    QString m_origin; // normalized "https://host[:port]"; empty until valid
+    QString m_origin; // canonical HTTP(S) origin; empty until valid
+    QString m_confirmedHttpOrigin; // cleared when this attempt ends
     QString m_installationId;
     QString m_accessToken; // memory-only
     ExpectedTarget m_target;

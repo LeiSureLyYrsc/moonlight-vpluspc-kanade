@@ -49,8 +49,8 @@ TestCase {
     function test_compiledChinese() {
         compare(qsTranslate("KanadeDevices", "Online devices"), "在线设备")
         var endpoint = "http://example.test:8080"
-        compare(qsTranslate("KanadeDevices", "Sign in over unencrypted HTTP?\n\n%1\n\nSomeone on the network could intercept your authorization or session token. Use HTTPS if possible.").arg(endpoint),
-                "要通过未加密的 HTTP 登录吗？\n\n" + endpoint + "\n\n网络中的其他人可能会截获你的授权或会话令牌。请尽量使用 HTTPS。")
+        compare(qsTranslate("KanadeDevices", "Use unencrypted HTTP for sign-in and automatic online connections?\n\n%1\n\nSomeone on the network could read your sign-in or session token and replace the device public keys or other device information returned by Kanade. Stream media is still encrypted.\n\nUse HTTPS if possible.").arg(endpoint),
+                "要使用未加密的 HTTP 登录并自动进行在线连接吗？\n\n" + endpoint + "\n\n网络中的其他人可能会读取你的登录令牌或会话令牌，并替换 Kanade 返回的设备公钥或其他设备信息。串流媒体仍然加密。\n\n请尽量使用 HTTPS。")
         compare(qsTranslate("KanadeDevices", "Online sessions do not send microphone audio. Your LAN microphone setting stays unchanged."),
                 "在线会话不传输麦克风声音，不影响局域网的麦克风设置。")
         compare(qsTranslate("SettingsView", "Settings"), "设置")
@@ -68,8 +68,8 @@ TestCase {
         compare(qsTranslate("KanadeDevices", "Add device"), "添加设备")
         compare(qsTranslate("KanadeDevices", "Device list"), "设备列表")
         compare(qsTranslate("KanadeConnectButton", "Connect"), "连接")
-        compare(qsTranslate("KanadeConnectionDialog", "Automatic online connections require an HTTPS Kanade address. Sign in again using HTTPS; a private network alone does not replace HTTPS."),
-                "自动在线连接需要 HTTPS 格式的 Kanade 地址。请使用 HTTPS 重新登录；仅使用私有网络不能代替 HTTPS。")
+        compare(qsTranslate("KanadeConnectionDialog", "Sign in again and explicitly confirm this exact HTTP address before connecting."),
+                "请重新登录，并在连接前确认使用这个 HTTP 地址。")
         compare(qsTranslate("KanadeConnectionDialog", "Sunshine did not publish its online address in time. Check that Sunshine and online mode are running on the host, then try again."),
                 "Sunshine 未能及时发布在线地址。请确认主机上的 Sunshine 和在线模式正在运行，然后重试。")
         compare(qsTranslate("KanadeConnectionDialog", "Moonlight could not verify the host’s online address. Update Moonlight and Sunshine, then try again."),
