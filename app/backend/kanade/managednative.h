@@ -612,7 +612,7 @@ enum class NativeCall {
 };
 
 // A verified statement from the managed runtime over the authenticated,
-// same-user, same-session IPC channel.  `ipcVerified` may be set ONLY by the
+// same-user, same-session IPC channel.  `eventVerified` may be set ONLY by the
 // frame validator that already proved pipe ACL, parent PID and child image;
 // there is no "trusted" shortcut and no default value.
 //
@@ -625,19 +625,19 @@ enum class NativeCall {
 struct RuntimeBinding {
     QString sessionId;
     quint64 runGeneration = 0;
-    QString transportId;      // opaque runtime transport tag (not a secret)
-    quint64 ipcSequence = 0;  // monotonic sequence of the verified listen frame
+    QString transportId;       // immutable linked implementation identity
+    quint64 eventSequence = 0;  // actual accepted channel event, applied only after ready
     qint64 leaseDeadlineMs = -1;
-    bool ipcVerified = false;
+    bool eventVerified = false;
 };
 
 struct ReadyProof {
     QString sessionId;
     quint64 runGeneration = 0;
-    QString transportId;      // opaque runtime transport tag (not a secret)
-    quint64 ipcSequence = 0;  // monotonic sequence of the verified ready frame
+    QString transportId;       // same linked implementation as the channel event
+    quint64 eventSequence = 0;  // monotonic sequence of the verified ready frame
     qint64 leaseDeadlineMs = -1;
-    bool ipcVerified = false;
+    bool eventVerified = false;
 };
 
 // Typed gate.  One instance per managed run; terminal after death.
@@ -658,7 +658,7 @@ public:
 
     // Binds the context, the shared lease and the runtime's verified listener
     // proof.  Requires: a live guard matching the context session/generation,
-    // AND a RuntimeBinding whose ipcVerified is true and that names the same
+    // AND a RuntimeBinding whose eventVerified is true and that names the same
     // session/generation.  `binding.leaseDeadlineMs` may only tighten.
     // Only valid from Idle.  There is no way to bind without the proof.
     NativeResult arm(const ManagedEndpointContext& context,
@@ -680,11 +680,11 @@ public:
         if (context.runGeneration() == 0) {
             return failure(NativeReason::RunGenerationInvalid, "run generation must be >= 1");
         }
-        if (!binding.ipcVerified) {
+        if (!binding.eventVerified || binding.transportId.isEmpty() || binding.eventSequence == 0) {
             // Nothing is bound and nothing becomes callable: an unverified
             // runtime statement must not open even the discovery slot.
             return failure(NativeReason::RuntimeBindingUnverified,
-                           "runtime binding was not verified by the IPC path");
+                           "runtime binding was not verified by the linked transport event path");
         }
         if (binding.sessionId != context.sessionId()) {
             return failure(NativeReason::RuntimeBindingSessionMismatch,
@@ -723,8 +723,8 @@ public:
 
         m_context = context;
         m_guard = guard;        m_transportId = binding.transportId;
-        m_lastIpcSequence = binding.ipcSequence;
-        m_hasIpcSequence = true;
+        m_lastEventSequence = binding.eventSequence;
+        m_hasEventSequence = true;
         m_state = State::Bound;
         return NativeResult{};
     }
@@ -747,9 +747,9 @@ public:
             m_deadReason = NativeReason::LeaseMissing;
             return failure(NativeReason::LeaseMissing, "no live lease is bound");
         }
-        if (!proof.ipcVerified) {
+        if (!proof.eventVerified) {
             return failure(NativeReason::ReadyProofUnverified,
-                           "ready proof was not verified by the IPC path");
+                           "ready proof was not verified by the linked transport event path");
         }
         if (!m_context.has_value()) {
             return failure(NativeReason::NotArmed, "managed native gate has no bound context");
@@ -762,11 +762,11 @@ public:
             return failure(NativeReason::ReadyProofGenerationMismatch,
                            "ready proof names a different run generation");
         }
-        if (!proof.transportId.isEmpty() && proof.transportId != m_transportId) {
+        if (proof.transportId != m_transportId) {
             return failure(NativeReason::ReadyProofTransportMismatch,
                            "ready proof names a different runtime transport");
         }
-        if (m_hasIpcSequence && proof.ipcSequence <= m_lastIpcSequence) {
+        if (m_hasEventSequence && proof.eventSequence <= m_lastEventSequence) {
             return failure(NativeReason::ReadyProofReplay,
                            "ready proof replayed an older sequence");
         }
@@ -785,8 +785,7 @@ public:
                            "ready proof deadline would extend the Kanade-confirmed lease");
         }
 
-        m_lastIpcSequence = proof.ipcSequence;
-        m_transportId = proof.transportId.isEmpty() ? m_transportId : proof.transportId;
+        m_lastEventSequence = proof.eventSequence;
         m_state = State::Ready;
         return NativeResult{};
     }
@@ -1000,8 +999,8 @@ private:
     std::optional<ManagedEndpointContext> m_context;
     std::shared_ptr<LiveLeaseGuard> m_guard;
     QString m_transportId;
-    quint64 m_lastIpcSequence = 0;
-    bool m_hasIpcSequence = false;
+    quint64 m_lastEventSequence = 0;
+    bool m_hasEventSequence = false;
 };
 
 // Everything the Session lane needs to run the managed native path.  All

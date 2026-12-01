@@ -105,6 +105,11 @@ jobs:
       - name: Fetch pinned Windows dependencies on the runner
         shell: pwsh
         run: ./setup-deps.ps1
+      - name: Build the in-process Kanade library for Qt/MSVC
+        uses: LeiSureLyYrsc/Kanade/.github/actions/embedded-transport@190779adb912732fa83946cee76bb62ae3bafa82
+        with:
+          abi: msvc
+          revision: 190779adb912732fa83946cee76bb62ae3bafa82
       - name: Reserve isolated DPAPI test storage
         shell: pwsh
         run: |
@@ -211,6 +216,21 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           sccache --stop-server
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Exercise the embedded transport from the extracted x64 package
+        shell: pwsh
+        run: |
+          $zip = @(Get-ChildItem build/installer-x64-release/Moonlight-VPlus-Portable-x64-*.zip)
+          if ($zip.Count -ne 1) { throw 'Expected exactly one portable' }
+          $stage = Join-Path $env:RUNNER_TEMP 'embedded-portable-check'
+          Expand-Archive -LiteralPath $zip[0].FullName -DestinationPath $stage
+          if (Get-ChildItem $stage -Recurse -File -Filter kanade-sidecar.exe) { throw 'Unexpected external sidecar' }
+          $m = Get-Content -Raw "$stage/kanade-transport-build.json" | ConvertFrom-Json
+          if ($m.mode -ne 'c-shared' -or $m.abi -ne 1 -or $m.source_sha -ne $env:KANADE_TRANSPORT_REVISION -or
+              (Get-FileHash "$stage/kanade_transport.dll").Hash -ne $m.files.'kanade_transport.dll') { throw 'Transport DLL provenance mismatch' }
+          $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot"
+          $p = Start-Process -FilePath "$stage/Moonlight.exe" -ArgumentList '--kanade-transport-self-test' -WorkingDirectory $stage -PassThru
+          if (!$p.WaitForExit(30000)) { $p.Kill(); throw 'Packaged transport did not initialize' }
+          if ($p.ExitCode -ne 0) { throw "Packaged transport test: $($p.ExitCode)" }
       - name: Record portable provenance
         shell: pwsh
         env:
@@ -235,6 +255,8 @@ jobs:
             common_c_patch_sha256 = (Get-FileHash -Algorithm SHA256 -LiteralPath 'patches/common-c/0001-managed-port-policy.patch').Hash
             run_id = $env:GITHUB_RUN_ID
             run_attempt = $env:GITHUB_RUN_ATTEMPT
+            transport_source_sha = $env:KANADE_TRANSPORT_REVISION
+            transport_linkage = 'in-process-c-shared'
             compiler_cache_experiment = $env:MOONLIGHT_SCCACHE -eq '1'
             version = $env:CI_VERSION
             file = $zip[0].Name

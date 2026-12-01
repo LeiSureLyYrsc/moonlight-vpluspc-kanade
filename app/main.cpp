@@ -87,6 +87,8 @@ static QString getStartupApplicationDir(const char* argv0)
 #include "gui/appmodel.h"
 #include "backend/computermanager.h"
 #include "backend/kanade/kanadecontroller.h"
+#include "backend/kanade/kanadesidecar.h"
+#include <cstring>
 #include "backend/systemproperties.h"
 #include "backend/usbforwardingenvironment.h"
 #include "backend/usbforwardingbackend.h"
@@ -782,6 +784,9 @@ static bool styleQmlAvailable(const QString& style)
 
 int main(int argc, char *argv[])
 {
+    if (argc == 2 && std::strcmp(argv[1], "--kanade-transport-self-test") == 0) {
+        return Kanade::embeddedTransportSelfTest();
+    }
     SDL_SetMainReady();
 
     const QString startupApplicationDir = getStartupApplicationDir(argc > 0 ? argv[0] : nullptr);

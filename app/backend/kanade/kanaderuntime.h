@@ -9,11 +9,9 @@
 
 // Managed online runtime configuration (client side, non-secret manifest).
 //
-// This is the ONE place that decides which sidecar executable may run, which
-// fixed peer identity it may serve, the exact Kanade origin, and the outer
-// transport endpoints. The embedding application reads a local manifest at
-// startup or after an idle settings change. The normal settings directory
-// cannot choose an executable; only the explicit lab mode uses a shared root.
+// Pins peer identity, the exact Kanade origin and the outer endpoints.
+// A legacy v1 optional `sidecar` object is parsed for shape only. No manifest
+// can choose a transport library, executable, or implementation revision.
 //
 //   * QML only ever names a grant id (and host id) it already displays from
 //     GET /v1/devices.  That row carries NO key, version or endpoint.
@@ -32,10 +30,6 @@
 //     "client": {
 //       "installation_id": "<uuid4>",
 //       "key_version": 1
-//     },
-//     "sidecar": {
-//       "executable_path": "D:/.../kanade-sidecar.exe",
-//       "executable_sha256": "<64 lowercase hex>"
 //     },
 //     "peer": {
 //       "host_id": "<uuid4>",
@@ -61,7 +55,7 @@
 // interface: never loopback (a UDP socket bound to 127.0.0.1 cannot reach
 // another machine), never a hostname, never a wildcard, and never the same
 // address on both ends.  GameStream keeps talking to 127.0.0.1 on the locked
-// six-port group; that loopback binding belongs to the sidecar, not to this
+// six-port group; that loopback binding belongs to the linked transport, not to this
 // manifest.
 //
 // Packet size: there is no user-configurable MTU.  The engine performs bounded
@@ -89,7 +83,6 @@ constexpr qint64 kManagedMaxConfigBytes = 64 * 1024;
 enum class ManagedRuntimeError {
     Ok = 0,
     RootNotAbsolute,
-    RootNotOnApprovedDrive,
     RootNotFound,
     RootIsReparse,
     ConfigPathNotAbsolute,
@@ -106,11 +99,6 @@ enum class ManagedRuntimeError {
     OriginInvalid,
     ClientInstallationIdInvalid,
     ClientKeyVersionInvalid,
-    ExecutablePathNotAbsolute,
-    ExecutableOutsideRoot,
-    ExecutableNotFound,
-    ExecutableIsReparse,
-    ExecutableHashInvalid,
     PeerHostIdInvalid,
     PeerInstallationIdInvalid,
     PeerKeyVersionInvalid,
@@ -142,16 +130,11 @@ struct ManagedQuicEndpoint {
 };
 
 struct ManagedRuntimeConfig {
-    QString approvedRoot;            // absolute, existing, non-reparse executable root
-    QString configFilePath;          // absolute regular file inside configRoot (or approvedRoot)
-    QString configRoot;              // set only for normal installed/portable provisioning
-    QString requiredExecutablePath;  // fixed by the application, never read from JSON
+    QString configFilePath;          // absolute regular file inside configRoot
+    QString configRoot;              // absolute non-reparse manifest root
     QString apiOrigin;               // canonical "https://host[:port]"
     QString clientInstallationId;    // canonical UUID4, pinned
     int clientKeyVersion = 0;        // >= 1, pinned
-
-    QString sidecarExecutablePath;   // absolute regular file inside approvedRoot
-    QString sidecarExecutableSha256; // 64 lowercase hex
 
     QString hostId;             // canonical UUID4
     QString hostInstallationId; // canonical UUID4
@@ -174,15 +157,11 @@ struct ManagedRuntimeConfig {
 // redirect the read.
 bool loadManagedRuntimeConfig(const QString& approvedRoot, const QString& configFilePath,
                               ManagedRuntimeConfig& out, ManagedRuntimeValidation& why);
-bool loadProvisionedRuntimeConfig(const QString& configRoot, const QString& configFilePath,
-                                  const QString& installRoot, ManagedRuntimeConfig& out,
-                                  ManagedRuntimeValidation& why);
-
 // Validates an already-parsed configuration (used by the loader and tests).
 bool validateManagedRuntimeConfig(const ManagedRuntimeConfig& config,
                                   ManagedRuntimeValidation& why);
 
-// Strict helpers, also used by the sidecar frame validator.
+// Strict helpers, also used by the transport message validator.
 bool isCanonicalSha256Hex(const QString& text);
 bool isFixedIpv4Literal(const QString& text, bool allowLoopback);
 // Exact set equality against one locked GameStream group (TCP or UDP).
@@ -200,20 +179,6 @@ QString managedOriginBlocker(const QString& pinned, const QString& authenticated
 // "<ipv4>:<port>" with a strict dotted quad and a decimal port 1..65535.
 bool parseNumericEndpoint(const QString& text, ManagedQuicEndpoint& out);
 bool isForbiddenOuterPort(quint16 port);
-
-// --- Pinned launch helper (used by KanadeSidecar) ---------------------------
-//
-// Opens the executable through the SAME pinned object graph the manifest was
-// validated with, verifies its SHA-256 from that handle, and hands back the open
-// file handle plus every pinned ancestor directory handle.  The caller must keep
-// them open across CreateProcess/QProcess::started and release them with
-// closePinnedLaunchHandles(); that is what closes the hash->launch TOCTOU window.
-//
-// Returns false with a fixed (non-secret) reason on any refusal.  `ossl-free`.
-bool openPinnedLaunchTarget(const QString& approvedRoot, const QString& executablePath,
-                            const QString& expectedSha256, void*& fileHandleOut,
-                            QList<void*>& pinnedHandleOut, QString& reason);
-void closePinnedLaunchHandles(void* fileHandle, QList<void*>& pinnedHandles);
 
 } // namespace Kanade
 

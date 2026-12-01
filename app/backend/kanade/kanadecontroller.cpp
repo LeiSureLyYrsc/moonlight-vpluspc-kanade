@@ -4,7 +4,6 @@
 
 #include <QDateTime>
 #include <QDesktopServices>
-#include <QCoreApplication>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
@@ -1670,11 +1669,6 @@ QString runtimeStatusForError(Kanade::ManagedRuntimeError error)
     switch (error) {
     case Kanade::ManagedRuntimeError::ConfigMissingFile:
         return QStringLiteral("manifest_missing");
-    case Kanade::ManagedRuntimeError::ExecutableNotFound:
-        return QStringLiteral("sidecar_missing");
-    case Kanade::ManagedRuntimeError::ExecutableHashInvalid:
-    case Kanade::ManagedRuntimeError::ExecutableIsReparse:
-        return QStringLiteral("sidecar_invalid");
     default:
         return QStringLiteral("manifest_invalid");
     }
@@ -1706,12 +1700,7 @@ void KanadeController::initializeRuntimeDirectory(const QString& userDataRoot, c
     if (!labConfig.isEmpty()) {
         m_labRuntimeOverride = true;
         m_runtimeDirectory = QFileInfo(labConfig).absolutePath();
-        // Backward compatibility for older lab manifests whose executable is
-        // in a sibling directory of this specific explicit validation tree.
-        const QString legacyRoot = QStringLiteral("D:/Github/RemoteAPP/.cache/kanade-rem2");
-        const QString labRoot = m_runtimeDirectory.startsWith(legacyRoot + QLatin1Char('/'), Qt::CaseInsensitive)
-            ? legacyRoot : m_runtimeDirectory;
-        reloadRuntimeDirectory(labRoot, labConfig);
+        reloadRuntimeDirectory(m_runtimeDirectory, labConfig);
         return;
     }
 
@@ -1760,15 +1749,15 @@ void KanadeController::reloadRuntimeDirectory(const QString& labRoot, const QStr
     if (!labRoot.isEmpty()) {
         m_runtimeConfigured = Kanade::loadManagedRuntimeConfig(labRoot, labManifest, m_runtime, validation);
     } else if (isDriveDirectory(m_runtimeDirectory)) {
-        m_runtimeConfigured = Kanade::loadProvisionedRuntimeConfig(m_runtimeDirectory, manifest,
-                                          QCoreApplication::applicationDirPath(), m_runtime, validation);
+        m_runtimeConfigured = Kanade::loadManagedRuntimeConfig(m_runtimeDirectory, manifest, m_runtime, validation);
     }
     m_runtimeConfigurationStatus = m_runtimeConfigured ? QStringLiteral("configured")
                                                         : runtimeStatusForError(validation.error);
-    if (!m_runtimeConfigured && productRuntimeAvailable()) {
-        const QString executable = QDir(QCoreApplication::applicationDirPath()).filePath(QStringLiteral("kanade-sidecar.exe"));
-        m_runtimeConfigurationStatus = QFileInfo(executable).isFile() ? QStringLiteral("configured")
-                                                                     : QStringLiteral("sidecar_missing");
+    const QString transportBlocker = Kanade::embeddedTransportBlocker();
+    if (!transportBlocker.isEmpty()) {
+        m_runtimeConfigurationStatus = transportBlocker;
+    } else if (!m_runtimeConfigured && productRuntimeAvailable()) {
+        m_runtimeConfigurationStatus = QStringLiteral("configured");
     }
     Q_EMIT onlineChanged();
 }
@@ -1787,7 +1776,7 @@ bool KanadeController::onlineSupported() const
 #ifdef KANADE_CONTROL_PLANE_TEST_ONLY
     return false;
 #else
-    return Kanade::managedPortPolicyAvailable() && (m_runtimeConfigured || productRuntimeAvailable()) && m_supported &&
+    return Kanade::managedPortPolicyAvailable() && Kanade::embeddedTransportAvailable() && (m_runtimeConfigured || productRuntimeAvailable()) && m_supported &&
         m_authenticated && !m_installationId.isEmpty();
 #endif
 }
@@ -1795,7 +1784,7 @@ bool KanadeController::onlineSupported() const
 bool KanadeController::productRuntimeAvailable() const
 {
     const QFileInfo manifest(QDir(m_runtimeDirectory).filePath(QStringLiteral("kanade-runtime.json")));
-    return !m_labRuntimeOverride && !Kanade::productSidecarDigest().isEmpty() &&
+    return !m_labRuntimeOverride && Kanade::embeddedTransportAvailable() &&
         !m_runtimeDirectory.isEmpty() && !manifest.exists() && !manifest.isSymLink();
 }
 
@@ -1892,6 +1881,10 @@ QString KanadeController::onlineStartBlocker(const QString& grantId, const QStri
     if (!Kanade::managedPortPolicyAvailable()) {
         return QStringLiteral("unsupported");
     }
+    const QString transportBlocker = Kanade::embeddedTransportBlocker();
+    if (!transportBlocker.isEmpty()) {
+        return transportBlocker;
+    }
     if (!m_runtimeConfigured && !productRuntimeAvailable()) {
         return m_runtimeConfigurationStatus;
     }
@@ -1910,10 +1903,6 @@ QString KanadeController::onlineStartBlocker(const QString& grantId, const QStri
         // Only a provisioned manifest can independently authenticate the
         // host key over an explicitly consented plaintext control channel.
         return QStringLiteral("transport_bootstrap_https_required");
-    }
-    if (!m_runtimeConfigured && !QFileInfo(QDir(QCoreApplication::applicationDirPath())
-            .filePath(QStringLiteral("kanade-sidecar.exe"))).isFile()) {
-        return QStringLiteral("sidecar_missing");
     }
     if (!selectedRowMatchesRuntime(grantId, hostId)) {
         return QStringLiteral("peer_key_unavailable");
@@ -1955,18 +1944,12 @@ void KanadeController::startOnlineSessionForGrant(const QString& grantId, const 
     m_productRun = !m_runtimeConfigured;
     if (m_productRun) {
         m_runtime = {};
-        m_runtime.approvedRoot = QCoreApplication::applicationDirPath();
-        m_runtime.sidecarExecutablePath = QDir(m_runtime.approvedRoot).filePath(QStringLiteral("kanade-sidecar.exe"));
-        m_runtime.sidecarExecutableSha256 = Kanade::productSidecarDigest();
         m_runtime.hostId = hostId;
         m_runtime.clientInstallationId = m_installationId;
         m_runtime.clientKeyVersion = m_onlineClientKeyVersion;
         m_runtime.apiOrigin = originString(m_api->origin());
         m_runtime.handshakeTimeoutMs = 15000;
-        if (!QFileInfo(m_runtime.sidecarExecutablePath).isFile()) {
-            setOnlineErrorCode(QStringLiteral("sidecar_missing"));
-            return;
-        }
+
     }
     setOnlineErrorCode(QString());
     m_onlineReady = false;
@@ -1978,7 +1961,10 @@ void KanadeController::startOnlineSessionForGrant(const QString& grantId, const 
     m_onlineExporterWire.clear();
     // One generation per attempt: the native guard is bound to it, so a stale
     // proof from a previous run can never match.
-    m_onlineRunGeneration = 1;
+    ++m_onlineRunGeneration;
+    if (m_onlineRunGeneration == 0) {
+        ++m_onlineRunGeneration;
+    }
 #ifndef KANADE_CONTROL_PLANE_TEST_ONLY
     m_pendingNativeRevoke = false;
 #endif
@@ -2030,8 +2016,8 @@ void KanadeController::startOnlineSessionForGrant(const QString& grantId, const 
                 // Synchronous invalidation before any signal: the typed gate
                 // must already be shut when QML hears about the stop.
                 m_onlineReady = false;
-                m_onlineIpcVerified = false;
-                m_onlineIpcSequence = 0;
+                m_onlineEventVerified = false;
+                m_onlineEventSequence = 0;
                 teardownOnline(/*remoteBestEffort=*/false, Kanade::KanadeSession::StopReason::None);
                 if (m_onlineErrorCode.isEmpty() && reason != Kanade::KanadeSession::StopReason::None &&
                     reason != Kanade::KanadeSession::StopReason::UserCancelled &&
@@ -2099,8 +2085,8 @@ void KanadeController::teardownOnline(bool remoteBestEffort,
     //    bools/enums plus a sidecar stop request, so visibility is immediate even
     //    if a pool worker is mid-network.
     m_onlineReady = false;
-    m_onlineIpcVerified = false;
-    m_onlineIpcSequence = 0;
+    m_onlineEventVerified = false;
+    m_onlineEventSequence = 0;
     m_sidecarAuthorized = false;
     m_onlineExporterWire.clear();
     if (m_leaseTimer.isActive()) {
@@ -2112,8 +2098,8 @@ void KanadeController::teardownOnline(bool remoteBestEffort,
     //    gate Dead if the object mutex is free.  Cleanup only is deferred.
     revokeNative(Kanade::NativeReason::Stopped);
 
-    // 3. Sidecar: request the stop, drop our connections so a late frame cannot
-    //    re-enter this controller, and let it delete itself after its thread ends.
+    // 3. Transport: invalidate controller connections before stopping the worker.
+    // Deferred destruction joins the worker after the synchronous ABI close.
     if (m_sidecar != nullptr) {
         Kanade::KanadeSidecar* sidecar = m_sidecar.release();
         sidecar->disconnect(this);
@@ -2121,7 +2107,7 @@ void KanadeController::teardownOnline(bool remoteBestEffort,
         sidecar->deleteLater();
         // Freeze the native sidecar-side view too: a stopped sidecar can never be
         // a verified runtime.
-        m_onlineIpcVerified = false;
+        m_onlineEventVerified = false;
     }
 
     // 4. Session: never destroyed from inside one of its own signal emissions
@@ -2171,7 +2157,6 @@ void KanadeController::bindNativeRun()
     spec.hostInstallationId = m_runtime.hostInstallationId;
     spec.clientKeyVersion = m_runtime.clientKeyVersion;
     spec.hostKeyVersion = m_runtime.hostKeyVersion;
-    m_onlineRunGeneration = m_onlineRunGeneration == 0 ? 1 : m_onlineRunGeneration;
     spec.runGeneration = m_onlineRunGeneration;
     spec.confirmedDeadlineMs = m_onlineSession->leaseDeadlineMonotonicMs();
 
@@ -2216,16 +2201,11 @@ void KanadeController::bindNativeReady()
     // rather than fabricating a launchable state.
     return;
 #else
-    // Called ONLY from the verified `ready` frame, and only after the server
-    // confirmed both_activated.  Both steps are grounded in that one frame's
-    // monotonic IPC sequence:
-    //   * binding uses (readySeq - 1) -- the preceding accepted frame reserve --
-    //     so the gate's "strictly newer sequence" rule still holds for ready;
-    //   * the ready proof uses readySeq itself.
+    // Use the actual accepted channel and readiness events from this association.
     if (m_native == nullptr || m_onlineSession == nullptr) {
         return;
     }
-    if (!m_onlineIpcVerified || !m_onlineSession->activationConfirmed()) {
+    if (!m_onlineEventVerified || !m_onlineSession->activationConfirmed()) {
         return;
     }
     // Always build the proof from the CURRENT lease, never from a cached value.
@@ -2233,9 +2213,12 @@ void KanadeController::bindNativeReady()
     if (proofDeadline <= 0) {
         return;
     }
-    const quint64 readySeq = m_onlineIpcSequence;
-    if (readySeq < 1) {
-        return; // a ready frame with no accepted predecessor cannot be grounded
+    const quint64 readySeq = m_onlineEventSequence;
+    const quint64 channelSeq = m_sidecar ? m_sidecar->channelSequence() : 0;
+    const QString transportIdentity = Kanade::embeddedTransportIdentity();
+    if (channelSeq == 0 || readySeq <= channelSeq || transportIdentity.isEmpty()) {
+        failOnline(QStringLiteral("transport_protocol_error"), Kanade::KanadeSession::StopReason::ProtocolError);
+        return;
     }
 
     QString failure;
@@ -2260,28 +2243,28 @@ void KanadeController::bindNativeReady()
         if (!native->tickLease(proofDeadline, &leaseWhy)) {
             failure = leaseWhy.isEmpty() ? QStringLiteral("lease_expired") : leaseWhy;
         } else {
-            // The transport id is this run's immutable id (a UUID, never a
-            // secret): both the binding and the proof name the SAME transport.
+            // Bind the same build-pinned implementation in both events.
+            // Session and generation separately identify the association.
             Kanade::RuntimeBinding binding;
             binding.sessionId = sessionId;
             binding.runGeneration = generation;
-            binding.transportId = m_onlineRunId;
-            binding.ipcSequence = readySeq - 1;
+            binding.transportId = transportIdentity;
+            binding.eventSequence = channelSeq;
             binding.leaseDeadlineMs = proofDeadline;
-            binding.ipcVerified = true;
+            binding.eventVerified = true;
 
             QString why;
             if (!native->runtimeBound(binding, &why)) {
-                failure = why.isEmpty() ? QStringLiteral("sidecar_unverified") : why;
+                failure = why.isEmpty() ? QStringLiteral("transport_unverified") : why;
             } else {
                 Kanade::ReadyProof proof;
                 proof.sessionId = sessionId;
                 proof.runGeneration = generation;
-                proof.transportId = m_onlineRunId;
-                proof.ipcSequence = readySeq;
+                proof.transportId = transportIdentity;
+                proof.eventSequence = readySeq;
                 // Identical deadline: the proof may only tighten, never extend.
                 proof.leaseDeadlineMs = proofDeadline;
-                proof.ipcVerified = true;
+                proof.eventVerified = true;
                 if (!native->runtimeReady(proof, &why)) {
                     failure = why.isEmpty() ? QStringLiteral("runtime_unconfigured") : why;
                 }
@@ -2294,7 +2277,7 @@ void KanadeController::bindNativeReady()
         // Fail closed and tell the TRUTH: this run is not ready, so the readiness
         // fact must drop before the error is surfaced and the run is stopped.
         m_onlineReady = false;
-        m_onlineIpcVerified = false;
+        m_onlineEventVerified = false;
         Q_EMIT onlineReadyChanged();
         setOnlineErrorCode(failure);
         revokeNative(Kanade::NativeReason::ReadyProofUnverified);
@@ -2696,8 +2679,8 @@ void KanadeController::onLeaseTick()
         // now (its own clock check is a backstop, never the authority) and
         // invalidate the typed facts synchronously.
         m_onlineReady = false;
-        m_onlineIpcVerified = false;
-        m_onlineIpcSequence = 0;
+        m_onlineEventVerified = false;
+        m_onlineEventSequence = 0;
         m_sidecarAuthorized = false;
         // The native guard is revoked from the LOCAL gate's clock, not from a
         // signal: this is the fail-closed path the plan requires.  revokeNative
@@ -2855,9 +2838,6 @@ void KanadeController::startAuthorizedSidecar()
         if (!sessionId.isEmpty() && exporterSeed.size() == 44 && deadline > 0) {
             auto sidecar = std::make_unique<Kanade::KanadeSidecar>(nullptr);
             Kanade::SidecarPlan plan;
-            plan.approvedRoot = m_runtime.approvedRoot;
-            plan.executablePath = m_runtime.sidecarExecutablePath;
-            plan.executableSha256 = m_runtime.sidecarExecutableSha256;
             plan.hostId = m_runtime.hostId;
             plan.hostInstallationId = m_runtime.hostInstallationId;
             plan.hostKeyVersion = m_runtime.hostKeyVersion;
@@ -2871,18 +2851,23 @@ void KanadeController::startAuthorizedSidecar()
                            Kanade::KanadeSession::StopReason::ProtocolError);
                 return;
             }
-            // The native object is driven by the runtime's own verified frames:
-            // `channel` marks it bound (arm), `ready` marks it ready.
+            // Already queued signals can survive disconnect(). Bind each event
+            // to the exact owning generation before it can reach the native gate.
+            const auto generation = m_onlineRunGeneration;
+            const auto* instance = sidecar.get();
+            const auto current = [this, generation, instance] {
+                return m_onlineRunGeneration == generation && m_sidecar.get() == instance;
+            };
             connect(sidecar.get(), &Kanade::KanadeSidecar::channelReady, this,
-                    &KanadeController::onSidecarChannel);
+                    [this, current](const QByteArray& exporter) { if (current()) onSidecarChannel(exporter); });
             connect(sidecar.get(), &Kanade::KanadeSidecar::ready, this,
-                    &KanadeController::onSidecarReady);
+                    [this, current] { if (current()) onSidecarReady(); });
             connect(sidecar.get(), &Kanade::KanadeSidecar::faulted, this,
-                    [this](Kanade::SidecarFault, const QString& reason) {
-                        onSidecarFault(reason);
+                    [this, current](Kanade::SidecarFault, const QString& reason) {
+                        if (current()) onSidecarFault(reason);
                     });
             connect(sidecar.get(), &Kanade::KanadeSidecar::stopped, this,
-                    &KanadeController::onSidecarStopped);
+                    [this, current] { if (current()) onSidecarStopped(); });
             m_sidecar = std::move(sidecar);
             m_sidecar->start(sessionId, m_onlineRunId, exporterSeed, deadline);
         }
@@ -2906,7 +2891,7 @@ void KanadeController::onOnlineActivationConfirmed()
             m_sidecarAuthorized = true;
         }
     }
-    m_onlineReady = m_onlineIpcVerified && m_onlineSession != nullptr
+    m_onlineReady = m_onlineEventVerified && m_onlineSession != nullptr
         && m_onlineSession->activationConfirmed();
     if (m_onlineReady) {
         bindNativeReady();
@@ -2952,27 +2937,17 @@ void KanadeController::onSidecarChannel(const QByteArray& exporter)
 
 void KanadeController::onSidecarReady()
 {
-    // A verified `ready` frame is necessary but NOT sufficient: the typed
+    // A verified `ready` event is necessary but NOT sufficient: the typed
     // native gate also requires the server's both_activated confirmation for
-    // this exact session.  Record the IPC fact; expose "ready" only when both
-    // hold, so QML can never see a ready state from the pipe alone.
-    m_onlineIpcVerified = true;
-    if (m_sidecar != nullptr) {
-        m_onlineIpcSequence = m_sidecar->inboundSequence();
+    // this exact session.  Record the transport event; expose "ready" only when both
+    // hold, so QML can never see a ready state from the transport alone.
+    if (!m_sidecar || m_sidecar->state() != Kanade::KanadeSidecar::State::Ready) {
+        return;
     }
+    m_onlineEventSequence = m_sidecar->inboundSequence();
+    m_onlineEventVerified = true;
     m_onlineReady = m_onlineSession != nullptr && m_onlineSession->activationConfirmed()
-        && m_onlineIpcVerified;
-    // Late-arriving authorization: the sidecar only reaches `ready` after it
-    // was authorized, but if the server's confirmation races the pipe frame the
-    // authorize call is issued here exactly once (never a second time).
-    if (m_sidecar != nullptr && !m_sidecarAuthorized && m_onlineSession != nullptr
-        && m_onlineSession->activationConfirmed()) {
-        const qint64 deadline = m_onlineSession->leaseDeadlineMonotonicMs();
-        if (deadline > 0 && m_onlineSession->hasValidLease()) {
-            m_sidecar->authorize(deadline);
-            m_sidecarAuthorized = true;
-        }
-    }
+        && m_onlineEventVerified;
     if (m_onlineReady) {
         bindNativeReady();
     }
@@ -2983,10 +2958,10 @@ void KanadeController::onSidecarReady()
 void KanadeController::onSidecarFault(const QString& reason)
 {
     // A sidecar fault never falls back to LAN and never keeps a half-open
-    // managed path: invalidate the IPC fact and the native guard FIRST
+    // managed path: invalidate the transport event and the native guard FIRST
     // (synchronously, before any signal), then stop the session locally.
-    m_onlineIpcVerified = false;
-    m_onlineIpcSequence = 0;
+    m_onlineEventVerified = false;
+    m_onlineEventSequence = 0;
     m_onlineReady = false;
     revokeNative(Kanade::NativeReason::RuntimeBindingUnverified);
 #ifndef KANADE_CONTROL_PLANE_TEST_ONLY
@@ -2994,7 +2969,7 @@ void KanadeController::onSidecarFault(const QString& reason)
     m_native.reset();
 #endif
     Q_EMIT onlineReadyChanged();
-    setOnlineErrorCode(reason.isEmpty() ? QStringLiteral("sidecar_protocol_error") : reason);
+    setOnlineErrorCode(reason.isEmpty() ? QStringLiteral("transport_protocol_error") : reason);
     if (m_onlineSession != nullptr) {
         m_onlineSession->cancel();
     }
@@ -3004,8 +2979,8 @@ void KanadeController::onSidecarFault(const QString& reason)
 
 void KanadeController::onSidecarStopped()
 {
-    m_onlineIpcVerified = false;
-    m_onlineIpcSequence = 0;
+    m_onlineEventVerified = false;
+    m_onlineEventSequence = 0;
     m_onlineReady = false;
     // A stopped sidecar can never be a ready runtime.
     revokeNative(Kanade::NativeReason::Stopped);

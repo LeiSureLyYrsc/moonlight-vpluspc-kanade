@@ -8,22 +8,40 @@
 #endif
 #include <QHostAddress>
 #include <QNetworkInterface>
-#include <QRegularExpression>
+#ifdef KANADE_EMBEDDED_TRANSPORT
+#include <kanade_transport.h>
+static_assert(KANADE_TRANSPORT_ABI == 1u && KANADE_TRANSPORT_MAX_FRAME == 8192u,
+              "Moonlight uses the Kanade ABI v1 message contract");
+#endif
 
 namespace Kanade {
 #define KANADE_STRINGIFY_VALUE(x) #x
 #define KANADE_STRINGIFY(x) KANADE_STRINGIFY_VALUE(x)
-inline QString productSidecarDigest()
+inline QString embeddedTransportIdentity()
 {
-#if defined(Q_OS_WIN) && defined(KANADE_PRODUCT_SIDECAR_SHA256) && !defined(KANADE_CONTROL_PLANE_TEST_ONLY)
-    const QString digest = QString::fromLatin1(KANADE_STRINGIFY(KANADE_PRODUCT_SIDECAR_SHA256));
-    if (QRegularExpression(QStringLiteral("\\A[0-9a-f]{64}\\z")).match(digest).hasMatch())
-        return digest;
-#endif
+#if defined(KANADE_EMBEDDED_TRANSPORT) && !defined(KANADE_CONTROL_PLANE_TEST_ONLY)
+    return QString::fromLatin1("kanade-transport/abi-1/" KANADE_STRINGIFY(KANADE_TRANSPORT_REVISION));
+#else
     return {};
+#endif
 }
-#undef KANADE_STRINGIFY
-#undef KANADE_STRINGIFY_VALUE
+inline bool embeddedTransportAvailable()
+{
+#if defined(KANADE_EMBEDDED_TRANSPORT) && !defined(KANADE_CONTROL_PLANE_TEST_ONLY)
+    return kanade_transport_abi() == KANADE_TRANSPORT_ABI;
+#else
+    return false;
+#endif
+}
+
+inline QString embeddedTransportBlocker()
+{
+    if (embeddedTransportAvailable()) {
+        return {};
+    }
+    return embeddedTransportIdentity().isEmpty() ? QStringLiteral("transport_unavailable")
+                                                  : QStringLiteral("transport_abi_mismatch");
+}
 
 inline quint32 privateTransportIPv4(const QString& text)
 {

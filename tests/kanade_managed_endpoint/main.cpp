@@ -613,7 +613,9 @@ private slots:
         Kanade::RuntimeBinding unverified;
         unverified.sessionId = kSessionId;
         unverified.runGeneration = 7;
-        unverified.ipcVerified = false;
+        unverified.transportId = QStringLiteral("test-linked-implementation");
+        unverified.eventSequence = 1;
+        unverified.eventVerified = false;
         QCOMPARE(int(gate.arm(*context, guard, unverified, kNow).reason),
                  int(Kanade::NativeReason::RuntimeBindingUnverified));
         QCOMPARE(int(gate.state()), int(Kanade::ManagedNativeGate::State::Idle));
@@ -622,7 +624,7 @@ private slots:
 
         // Verified but for another session/generation.
         Kanade::RuntimeBinding binding = unverified;
-        binding.ipcVerified = true;
+        binding.eventVerified = true;
         binding.sessionId = kHostId;
         QCOMPARE(int(gate.arm(*context, guard, binding, kNow).reason),
                  int(Kanade::NativeReason::RuntimeBindingSessionMismatch));
@@ -646,10 +648,18 @@ private slots:
         binding.sessionId = kSessionId;
         binding.runGeneration = 7;
         binding.transportId = QStringLiteral("t1");
-        binding.ipcSequence = 5;
-        binding.ipcVerified = true;
-
+        binding.eventSequence = 5;
+        binding.eventVerified = true;
         Kanade::ManagedNativeGate gate;
+        auto missingIdentity = binding;
+        missingIdentity.transportId.clear();
+        QCOMPARE(int(gate.arm(*context, guard, missingIdentity, kNow).reason),
+                 int(Kanade::NativeReason::RuntimeBindingUnverified));
+        auto missingChannel = binding;
+        missingChannel.eventSequence = 0;
+        QCOMPARE(int(gate.arm(*context, guard, missingChannel, kNow).reason),
+                 int(Kanade::NativeReason::RuntimeBindingUnverified));
+
         QVERIFY(gate.arm(*context, guard, binding, kNow).ok());
         QCOMPARE(int(gate.state()), int(Kanade::ManagedNativeGate::State::Bound));
 
@@ -674,19 +684,19 @@ private slots:
         proof.sessionId = kSessionId;
         proof.runGeneration = 7;
         proof.transportId = QStringLiteral("t2");
-        proof.ipcSequence = 6;
-        proof.ipcVerified = true;
+        proof.eventSequence = 6;
+        proof.eventVerified = true;
         QCOMPARE(int(gate.markReady(proof, kNow).reason),
                  int(Kanade::NativeReason::ReadyProofTransportMismatch));
 
         // Unverified proof is refused outright.
         proof.transportId = QStringLiteral("t1");
-        proof.ipcVerified = false;
+        proof.eventVerified = false;
         QCOMPARE(int(gate.markReady(proof, kNow).reason),
                  int(Kanade::NativeReason::ReadyProofUnverified));
 
         // A proof that would extend the lease is a protocol error.
-        proof.ipcVerified = true;
+        proof.eventVerified = true;
         proof.leaseDeadlineMs = kNow + 90000;
         QCOMPARE(int(gate.markReady(proof, kNow).reason),
                  int(Kanade::NativeReason::ReadyProofDeadlineInvalid));
@@ -703,7 +713,7 @@ private slots:
                  Kanade::ManagedNativeGate::presendValidatorAvailable());
 
         // Replayed ready proof.
-        proof.ipcSequence = 5;
+        proof.eventSequence = 5;
         QCOMPARE(int(gate.markReady(proof, kNow).reason),
                  int(Kanade::NativeReason::NotArmed)); // already Ready, not Bound
     }
@@ -721,7 +731,9 @@ private slots:
         Kanade::RuntimeBinding binding;
         binding.sessionId = kSessionId;
         binding.runGeneration = 7;
-        binding.ipcVerified = true;
+        binding.transportId = QStringLiteral("test-linked-implementation");
+        binding.eventSequence = 1;
+        binding.eventVerified = true;
 
         Kanade::ManagedNativeGate gate;
         QVERIFY(gate.arm(*context, guard, binding, kNow).ok());
@@ -758,7 +770,9 @@ private slots:
         Kanade::RuntimeBinding binding;
         binding.sessionId = kSessionId;
         binding.runGeneration = 7;
-        binding.ipcVerified = true;
+        binding.transportId = QStringLiteral("test-linked-implementation");
+        binding.eventSequence = 1;
+        binding.eventVerified = true;
 
         Kanade::ManagedNativeGate gate;
         QVERIFY(gate.arm(*context, guard, binding, kNow).ok());
@@ -791,7 +805,9 @@ private slots:
         Kanade::RuntimeBinding binding;
         binding.sessionId = kSessionId;
         binding.runGeneration = 7;
-        binding.ipcVerified = true;
+        binding.transportId = QStringLiteral("test-linked-implementation");
+        binding.eventSequence = 1;
+        binding.eventVerified = true;
 
         Kanade::ManagedNativeGate gate;
         QVERIFY(gate.arm(*context, guard, binding, kNow).ok());
@@ -971,8 +987,8 @@ private slots:
         binding.sessionId = kSessionId;
         binding.runGeneration = 7;
         binding.transportId = QStringLiteral("tick-transport");
-        binding.ipcSequence = 1;
-        binding.ipcVerified = true;
+        binding.eventSequence = 1;
+        binding.eventVerified = true;
         QVERIFY2(controller.runtimeBound(binding), qPrintable(controller.failureReason()));
         QCOMPARE(int(controller.state()), int(Kanade::ManagedNativeController::State::Bound));
 
@@ -1043,9 +1059,9 @@ private slots:
         binding.sessionId = kSessionId;
         binding.runGeneration = 7;
         binding.transportId = QStringLiteral("prearm-transport");
-        binding.ipcSequence = 1;
+        binding.eventSequence = 1;
         binding.leaseDeadlineMs = renewed;
-        binding.ipcVerified = true;
+        binding.eventVerified = true;
         QVERIFY2(controller.runtimeBound(binding), qPrintable(controller.failureReason()));
         QCOMPARE(int(controller.state()), int(Kanade::ManagedNativeController::State::Bound));
     }
@@ -1071,8 +1087,9 @@ private slots:
         Kanade::RuntimeBinding binding;
         binding.sessionId = kSessionId;
         binding.runGeneration = 7;
-        binding.ipcSequence = 1;
-        binding.ipcVerified = true;
+        binding.transportId = QStringLiteral("test-linked-implementation");
+        binding.eventSequence = 1;
+        binding.eventVerified = true;
         QVERIFY(!controller.runtimeBound(binding));
         QCOMPARE(int(controller.state()), int(Kanade::ManagedNativeController::State::Failed));
         QVERIFY(!guard->isLive(Kanade::managedMonotonicNowMs()));

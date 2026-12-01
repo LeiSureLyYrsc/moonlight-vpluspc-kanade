@@ -163,8 +163,8 @@ Dialog {
         case "": return ""
         case "manifest_missing": return qsTr("Online setup is missing. Check the online data folder in Account overview, or ask your administrator to set up this installation.")
         case "manifest_invalid": return qsTr("Online setup could not be verified. Ask your administrator to check this installation.")
-        case "sidecar_missing": return qsTr("The online transport is missing. Repair this Moonlight installation and try again.")
-        case "sidecar_invalid": return qsTr("The online transport could not be verified. Repair this Moonlight installation and try again.")
+        case "transport_unavailable": return qsTr("This Moonlight build does not include the online transport. Repair the installation or use a build that supports online connections.")
+        case "transport_abi_mismatch": return qsTr("The bundled online transport is incompatible with this Moonlight build. Reinstall Moonlight from a complete package.")
         case "identity_unavailable": return qsTr("Sign in to the account used to set up online mode on this PC.")
         case "origin_mismatch": return qsTr("Sign in to the service address configured for this installation.")
         case "http_consent_required": return qsTr("Sign in again and explicitly confirm this exact HTTP address before connecting.")
@@ -180,9 +180,13 @@ Dialog {
         case "transport_endpoint_timeout": return qsTr("Sunshine did not publish its online address in time. Check that Sunshine and online mode are running on the host, then try again.")
         case "transport_endpoint_invalid": return qsTr("Moonlight could not verify the host’s online address. Update Moonlight and Sunshine, then try again.")
         case "transport_route_unavailable": return qsTr("Moonlight could not find a route to the host. Put both devices on the same LAN or on a reachable private overlay network, then try again.")
-        case "sidecar_missing":
+        case "transport_open_failed": return qsTr("Moonlight could not open its bundled online transport. Try again using a complete Moonlight installation.")
+        case "transport_deadline_expired": return qsTr("The online transport timed out. Check that Sunshine and online mode are running, then try again.")
+        case "transport_unverified":
+        case "transport_protocol_error": return qsTr("Moonlight could not verify the online transport. Update both Moonlight and Sunshine and try again.")
+        case "transport_unavailable":
         case "transport_bootstrap_https_required":
-        case "sidecar_invalid": return blockerText(code)
+        case "transport_abi_mismatch": return blockerText(code)
         default: return ""
         }
     }
@@ -198,8 +202,6 @@ Dialog {
             case "grant_revoked": return qsTr("Access to this device was removed. Ask the host for a new device code.")
             case "offer_expired": return qsTr("The host did not answer in time. Check that Sunshine and its online mode are running.")
             case "lease_expired": return qsTr("The online session expired. Try connecting again.")
-            case "sidecar_unverified":
-            case "sidecar_launch_failed": return qsTr("The online path could not start. Check the online setup on both PCs and try again.")
             }
             if (controller.onlineErrorCode === "http_consent_required")
                 return blockerText(controller.onlineErrorCode)

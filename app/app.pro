@@ -58,9 +58,7 @@ win32 {
     }
 
     contains(QT_ARCH, x86_64) {
-        # Verified private REM-2 transport artifact (no sidecar in public builds).
-        KANADE_PRODUCT_SIDECAR_SHA256 = a73e4b14137c2102545b0dec2d05809a66c8499dd6d514a54dfcdf8a0a998c77
-        DEFINES += KANADE_PRODUCT_SIDECAR_SHA256=$$KANADE_PRODUCT_SIDECAR_SHA256
+        !kanade_transport_disabled: include(backend/kanade/embeddedtransport.pri)
         LIBS += -L$$PWD/../libs/windows/lib/x64
         INCLUDEPATH += $$PWD/../libs/windows/include/x64 $$PWD/../libs/windows/include/x64/SDL2
     }

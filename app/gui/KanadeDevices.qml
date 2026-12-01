@@ -198,10 +198,10 @@ FocusScope {
             return qsTr("Online setup is not available. Check this Moonlight installation or ask your administrator for help.")
         case "manifest_invalid":
             return qsTr("The online runtime manifest could not be verified. Check the folder or ask your administrator for a valid manifest.")
-        case "sidecar_missing":
-            return qsTr("The Kanade transport sidecar is missing. Ask your administrator for a provisioned installation.")
-        case "sidecar_invalid":
-            return qsTr("The Kanade transport sidecar could not be verified. Ask your administrator to check the installation and manifest.")
+        case "transport_unavailable":
+            return qsTr("This Moonlight build does not have a compatible Kanade transport.")
+        case "transport_abi_mismatch":
+            return qsTr("The bundled Kanade transport is incompatible with this Moonlight build.")
         default:
             return qsTr("This build does not support the managed online data path.")
         }

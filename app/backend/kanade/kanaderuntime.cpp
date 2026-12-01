@@ -1,6 +1,5 @@
 #include "kanaderuntime.h"
 
-#include <QCryptographicHash>
 #include <QDir>
 #include <QFileInfo>
 #include <QJsonArray>
@@ -33,17 +32,13 @@
 //      different volume serial;
 //   3. opens the target file itself without write/delete share, rejecting a
 //      reparse point, a directory, a foreign volume or an extra ':' (ADS);
-//   4. keeps all handles open across the read/hash/launch decision.
+//   4. keeps all handles open while reading the manifest bytes.
 //
-// The manifest bytes, the executable SHA-256 and every QProcess argument therefore
-// come from one pinned object graph, not from whatever the path currently means.
+// The manifest never selects or loads executable code.
 
 namespace Kanade {
 
 namespace {
-
-// The legacy --kanade-lab-config lab tree is restricted to this drive.
-const QLatin1String kApprovedDriveLetter("d:");
 
 const QString kVersionKey = QStringLiteral("version");
 const QString kOriginKey = QStringLiteral("api_origin");
@@ -457,35 +452,11 @@ bool readHandle(void* rawHandle, QByteArray& out, qint64 maxBytes)
     }
 }
 
-bool hashHandle(void* rawHandle, QByteArray& hexOut)
-{
-    HANDLE handle = static_cast<HANDLE>(rawHandle);
-    LARGE_INTEGER zero = {};
-    if (!SetFilePointerEx(handle, zero, nullptr, FILE_BEGIN)) {
-        return false;
-    }
-    QCryptographicHash hash(QCryptographicHash::Sha256);
-    QByteArray buffer(64 * 1024, Qt::Uninitialized);
-    for (;;) {
-        DWORD read = 0;
-        if (!ReadFile(handle, buffer.data(), DWORD(buffer.size()), &read, nullptr)) {
-            return false;
-        }
-        if (read == 0) {
-            break;
-        }
-        hash.addData(buffer.constData(), int(read));
-    }
-    hexOut = hash.result().toHex();
-    return true;
-}
-
 #else
 
 bool openPinnedObject(const QString&, bool, PinnedObject&) { return false; }
 bool openPinnedChain(const QString&, const QString&, bool, PinnedChain&) { return false; }
 bool readHandle(void*, QByteArray&, qint64) { return false; }
-bool hashHandle(void*, QByteArray&) { return false; }
 
 #endif
 
@@ -510,85 +481,7 @@ bool readBoundedFile(const QString& approvedRoot, const QString& path, QByteArra
     return true;
 }
 
-bool fileMatchesSha256(const QString& approvedRoot, const QString& path,
-                       const QString& expectedHex, ManagedRuntimeValidation& why,
-                       ManagedRuntimeError mismatchError){
-    PinnedChain chain;
-    if (!openPinnedChain(approvedRoot, path, /*targetIsDirectory=*/false, chain)) {
-        return fail(why, QFileInfo::exists(path) ? mismatchError : ManagedRuntimeError::ExecutableNotFound);
-    }
-    QByteArray digest;
-    if (!hashHandle(chain.target.handle, digest)) {
-        return fail(why, ManagedRuntimeError::ConfigReadFailed);
-    }
-    if (QString::fromLatin1(digest) != expectedHex) {
-        return fail(why, mismatchError);
-    }
-    return true;
-}
-
-// --- Public pinned launch helper --------------------------------------------
-
 } // namespace
-
-bool openPinnedLaunchTarget(const QString& approvedRoot, const QString& executablePath,
-                            const QString& expectedSha256, void*& fileHandleOut,
-                            QList<void*>& pinnedHandleOut, QString& reason)
-{
-    fileHandleOut = nullptr;
-    pinnedHandleOut.clear();
-#ifdef Q_OS_WIN
-    // The chain must outlive this call WITHOUT closing the handles we hand out,
-    // so it is heap-allocated, its handles are detached, and it is destroyed
-    // while empty.  The caller releases them via closePinnedLaunchHandles().
-    auto* chain = new PinnedChain();
-    if (!openPinnedChain(approvedRoot, executablePath, /*targetIsDirectory=*/false, *chain)) {
-        delete chain;
-        reason = QStringLiteral("executable_unverified");
-        return false;
-    }
-    QByteArray digest;
-    if (!hashHandle(chain->target.handle, digest)
-        || QString::fromLatin1(digest) != expectedSha256) {
-        delete chain;
-        reason = QStringLiteral("executable_unverified");
-        return false;
-    }
-    for (const PinnedObject& directory : qAsConst(chain->directories)) {
-        pinnedHandleOut.append(directory.handle);
-    }
-    fileHandleOut = chain->target.handle;
-    chain->target.handle = nullptr;
-    for (PinnedObject& directory : chain->directories) {
-        directory.handle = nullptr;
-    }
-    delete chain;
-    return true;
-#else
-    Q_UNUSED(approvedRoot);
-    Q_UNUSED(executablePath);
-    Q_UNUSED(expectedSha256);
-    reason = QStringLiteral("unsupported");
-    return false;
-#endif
-}
-
-void closePinnedLaunchHandles(void* fileHandle, QList<void*>& pinnedHandles)
-{
-#ifdef Q_OS_WIN
-    if (fileHandle != nullptr) {
-        CloseHandle(static_cast<HANDLE>(fileHandle));
-    }
-    for (void* handle : qAsConst(pinnedHandles)) {
-        if (handle != nullptr) {
-            CloseHandle(static_cast<HANDLE>(handle));
-        }
-    }
-#else
-    Q_UNUSED(fileHandle);
-#endif
-    pinnedHandles.clear();
-}
 
 namespace {
 
@@ -616,8 +509,6 @@ QString managedRuntimeErrorReason(ManagedRuntimeError error)
         return QStringLiteral("ok");
     case ManagedRuntimeError::RootNotAbsolute:
         return QStringLiteral("root_not_absolute");
-    case ManagedRuntimeError::RootNotOnApprovedDrive:
-        return QStringLiteral("root_not_on_approved_drive");
     case ManagedRuntimeError::RootNotFound:
         return QStringLiteral("root_not_found");
     case ManagedRuntimeError::RootIsReparse:
@@ -650,16 +541,6 @@ QString managedRuntimeErrorReason(ManagedRuntimeError error)
         return QStringLiteral("client_installation_id_invalid");
     case ManagedRuntimeError::ClientKeyVersionInvalid:
         return QStringLiteral("client_key_version_invalid");
-    case ManagedRuntimeError::ExecutablePathNotAbsolute:
-        return QStringLiteral("executable_path_not_absolute");
-    case ManagedRuntimeError::ExecutableOutsideRoot:
-        return QStringLiteral("executable_outside_root");
-    case ManagedRuntimeError::ExecutableNotFound:
-        return QStringLiteral("executable_not_found");
-    case ManagedRuntimeError::ExecutableIsReparse:
-        return QStringLiteral("executable_is_reparse");
-    case ManagedRuntimeError::ExecutableHashInvalid:
-        return QStringLiteral("executable_hash_invalid");
     case ManagedRuntimeError::PeerHostIdInvalid:
         return QStringLiteral("peer_host_id_invalid");
     case ManagedRuntimeError::PeerInstallationIdInvalid:
@@ -854,53 +735,19 @@ bool validateManagedRuntimeConfig(const ManagedRuntimeConfig& config,
 {
     why = ManagedRuntimeValidation();
 
-    if (!isAbsolutePath(config.approvedRoot)) {
+    if (!isAbsolutePath(config.configRoot)) {
         return fail(why, ManagedRuntimeError::RootNotAbsolute);
-    }
-    if (config.configRoot.isEmpty() && !normalizedForCompare(config.approvedRoot).startsWith(kApprovedDriveLetter
-                                                              + QLatin1Char('/'))) {
-        return fail(why, ManagedRuntimeError::RootNotOnApprovedDrive);
     }
     if (!isAbsolutePath(config.configFilePath)) {
         return fail(why, ManagedRuntimeError::ConfigPathNotAbsolute);
     }
-    const QString& configRoot = config.configRoot.isEmpty() ? config.approvedRoot : config.configRoot;
-    if (!isInsideRoot(configRoot, config.configFilePath)) {
+    if (!isInsideRoot(config.configRoot, config.configFilePath)) {
         return fail(why, ManagedRuntimeError::ConfigOutsideRoot);
     }
-    if (!isAbsolutePath(config.sidecarExecutablePath)) {
-        return fail(why, ManagedRuntimeError::ExecutablePathNotAbsolute);
-    }
-    if (!isInsideRoot(config.approvedRoot, config.sidecarExecutablePath)
-        || (!config.configRoot.isEmpty() && (config.requiredExecutablePath.isEmpty()
-            || normalizedForCompare(config.sidecarExecutablePath) !=
-               normalizedForCompare(config.requiredExecutablePath)))) {
-        return fail(why, ManagedRuntimeError::ExecutableOutsideRoot);
-    }
-    if (!isCanonicalSha256Hex(config.sidecarExecutableSha256)) {
-        return fail(why, ManagedRuntimeError::ExecutableHashInvalid);
-    }
-
-    // Reachability and provenance, both through the pinned chain.  The root check
-    // comes first because everything else is relative to it.
-    PinnedChain rootChain;
-    if (!openPinnedChain(config.approvedRoot, config.approvedRoot,
-                         /*targetIsDirectory=*/true, rootChain)) {
-        return fail(why, ManagedRuntimeError::RootNotFound);
-    }
-    rootChain.close();
-
-    {
-        PinnedChain configChain;
-        if (!openPinnedChain(configRoot, config.configFilePath,
-                             /*targetIsDirectory=*/false, configChain)) {
-            return fail(why, ManagedRuntimeError::ConfigNotRegularFile);
-        }
-    }
-    if (!fileMatchesSha256(config.approvedRoot, config.sidecarExecutablePath,
-                           config.sidecarExecutableSha256, why,
-                           ManagedRuntimeError::ExecutableHashInvalid)) {
-        return false;
+    PinnedChain configChain;
+    if (!openPinnedChain(config.configRoot, config.configFilePath,
+                         /*targetIsDirectory=*/false, configChain)) {
+        return fail(why, ManagedRuntimeError::ConfigNotRegularFile);
     }
 
     QString canonicalOrigin;
@@ -978,22 +825,18 @@ bool validateManagedRuntimeConfig(const ManagedRuntimeConfig& config,
     return true;
 }
 
-static bool loadRuntimeConfig(const QString& configRoot, const QString& configFilePath,
-                              const QString& installRoot, ManagedRuntimeConfig& out,
+bool loadManagedRuntimeConfig(const QString& configRoot, const QString& configFilePath,
+                              ManagedRuntimeConfig& out,
                               ManagedRuntimeValidation& why)
 {
     why = ManagedRuntimeValidation();
 
     ManagedRuntimeConfig config;
     const QString rootPath = QDir::cleanPath(QDir::fromNativeSeparators(configRoot));
-    config.approvedRoot = installRoot.isEmpty() ? rootPath : QDir::cleanPath(installRoot);
-    if (!installRoot.isEmpty()) {
-        config.configRoot = rootPath;
-        config.requiredExecutablePath = QDir(config.approvedRoot).filePath(QStringLiteral("kanade-sidecar.exe"));
-    }
+    config.configRoot = rootPath;
     config.configFilePath = QDir::cleanPath(QDir::fromNativeSeparators(configFilePath));
 
-    if (!isAbsolutePath(rootPath) || !isAbsolutePath(config.approvedRoot)) {
+    if (!isAbsolutePath(rootPath)) {
         return fail(why, ManagedRuntimeError::RootNotAbsolute);
     }
     if (!isAbsolutePath(config.configFilePath)) {
@@ -1015,10 +858,11 @@ static bool loadRuntimeConfig(const QString& configRoot, const QString& configFi
     }
     const QJsonObject root = document.object();
 
-    if (!requireExactKeys(root,
-                          { kVersionKey, kOriginKey, kClientKey, kSidecarKey, kPeerKey,
-                            kLocalKey, kTimeoutKey },
-                          why)) {
+    const bool legacy = root.contains(kSidecarKey);
+    if (!(legacy ? requireExactKeys(root, { kVersionKey, kOriginKey, kClientKey, kSidecarKey,
+                                           kPeerKey, kLocalKey, kTimeoutKey }, why)
+                 : requireExactKeys(root, { kVersionKey, kOriginKey, kClientKey, kPeerKey,
+                                           kLocalKey, kTimeoutKey }, why))) {
         return false;
     }
     const QJsonValue versionValue = root.value(kVersionKey);
@@ -1026,7 +870,7 @@ static bool loadRuntimeConfig(const QString& configRoot, const QString& configFi
         return fail(why, ManagedRuntimeError::ConfigVersionUnsupported);
     }
     if (!root.value(kOriginKey).isString() || !root.value(kClientKey).isObject()
-        || !root.value(kSidecarKey).isObject() || !root.value(kPeerKey).isObject()
+        || (legacy && !root.value(kSidecarKey).isObject()) || !root.value(kPeerKey).isObject()
         || !root.value(kLocalKey).isObject()) {
         return fail(why, ManagedRuntimeError::ConfigTypeMismatch);
     }
@@ -1036,7 +880,7 @@ static bool loadRuntimeConfig(const QString& configRoot, const QString& configFi
     const QJsonObject local = root.value(kLocalKey).toObject();
 
     if (!requireExactKeys(client, { kInstallationIdKey, kKeyVersionKey }, why)
-        || !requireExactKeys(sidecar, { kExecutablePathKey, kExecutableShaKey }, why)
+        || (legacy && !requireExactKeys(sidecar, { kExecutablePathKey, kExecutableShaKey }, why))
         || !requireExactKeys(peer,
                              { kHostIdKey, kHostInstallationKey, kHostKeyVersionKey,
                                kHostPublicKeyKey, kHostAppVersionKey, kQuicKey },
@@ -1046,8 +890,8 @@ static bool loadRuntimeConfig(const QString& configRoot, const QString& configFi
     }
 
     if (!client.value(kInstallationIdKey).isString()
-        || !sidecar.value(kExecutablePathKey).isString()
-        || !sidecar.value(kExecutableShaKey).isString()
+        || (legacy && (!sidecar.value(kExecutablePathKey).isString()
+                    || !sidecar.value(kExecutableShaKey).isString()))
         || !peer.value(kHostIdKey).isString()
         || !peer.value(kHostInstallationKey).isString()
         || !peer.value(kHostPublicKeyKey).isString()
@@ -1072,14 +916,7 @@ static bool loadRuntimeConfig(const QString& configRoot, const QString& configFi
     config.apiOrigin = root.value(kOriginKey).toString();
     config.clientInstallationId = client.value(kInstallationIdKey).toString();
     config.clientKeyVersion = static_cast<int>(clientKeyVersion.toDouble());
-    config.sidecarExecutablePath = QDir::cleanPath(
-        QDir::fromNativeSeparators(sidecar.value(kExecutablePathKey).toString()));
-    if (!config.requiredExecutablePath.isEmpty() &&
-        (config.sidecarExecutablePath == QStringLiteral("kanade-sidecar.exe") ||
-         normalizedForCompare(config.sidecarExecutablePath) == normalizedForCompare(config.requiredExecutablePath))) {
-        config.sidecarExecutablePath = config.requiredExecutablePath;
-    }
-    config.sidecarExecutableSha256 = sidecar.value(kExecutableShaKey).toString();
+    // Legacy sidecar fields are syntax-only. Never resolve, open or execute them.
     config.hostId = peer.value(kHostIdKey).toString();
     config.hostInstallationId = peer.value(kHostInstallationKey).toString();
     config.hostKeyVersion = static_cast<int>(hostKeyVersion.toDouble());
@@ -1111,22 +948,6 @@ QString managedOriginBlocker(const QString& pinned, const QString& authenticated
         return QStringLiteral("http_consent_required");
     }
     return {};
-}
-
-bool loadManagedRuntimeConfig(const QString& approvedRoot, const QString& configFilePath,
-                              ManagedRuntimeConfig& out, ManagedRuntimeValidation& why)
-{
-    return loadRuntimeConfig(approvedRoot, configFilePath, {}, out, why);
-}
-
-bool loadProvisionedRuntimeConfig(const QString& configRoot, const QString& configFilePath,
-                                  const QString& installRoot, ManagedRuntimeConfig& out,
-                                  ManagedRuntimeValidation& why)
-{
-    if (installRoot.isEmpty()) {
-        return fail(why, ManagedRuntimeError::RootNotAbsolute);
-    }
-    return loadRuntimeConfig(configRoot, configFilePath, installRoot, out, why);
 }
 
 } // namespace Kanade

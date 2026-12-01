@@ -47,6 +47,13 @@ jobs:
         if: runner.os == 'Windows'
         run: powershell ./setup-deps.ps1
 
+      - name: Build the in-process Kanade library for Windows x64
+        if: runner.os == 'Windows'
+        uses: LeiSureLyYrsc/Kanade/.github/actions/embedded-transport@190779adb912732fa83946cee76bb62ae3bafa82
+        with:
+          abi: msvc
+          revision: 190779adb912732fa83946cee76bb62ae3bafa82
+
       - name: Install create-dmg (macOS)
         if: runner.os == 'macOS'
         run: |

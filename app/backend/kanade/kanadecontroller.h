@@ -516,8 +516,8 @@ private:
     QString m_onlineRunId;
     QString m_onlineExporterWire; // cached canonical base64url of the exporter
     bool m_onlineReady = false;
-    bool m_onlineIpcVerified = false;
-    quint64 m_onlineIpcSequence = 0;
+    bool m_onlineEventVerified = false;
+    quint64 m_onlineEventSequence = 0;
     bool m_sidecarAuthorized = false;
     quint64 m_onlineRunGeneration = 0;
     bool m_dumpsSuppressed = false;

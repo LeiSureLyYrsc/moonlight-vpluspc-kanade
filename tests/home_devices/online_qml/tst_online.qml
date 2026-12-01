@@ -121,7 +121,7 @@ TestCase {
     function test_management_missing_runtime_and_compact_tabs() {
         window.width = 600
         const source = stackView.push(management, {}, StackView.Immediate)
-        KanadeController.blocker = "sidecar_missing"
+        KanadeController.blocker = "transport_unavailable"
         mouseClick(control(source, "kanadeDevicesTab"))
         const connect = control(source, "managedDeviceConnect")
         mouseClick(connect)
@@ -156,7 +156,7 @@ TestCase {
         return [{ tag: "endpoint-timeout-on-home", code: "transport_endpoint_timeout", home: true, hint: "in time" },
                 { tag: "endpoint-invalid-on-devices", code: "transport_endpoint_invalid", home: false, hint: "could not verify" },
                 { tag: "no-route-on-home", code: "transport_route_unavailable", home: true, hint: "private overlay network" },
-                { tag: "missing-sidecar-on-devices", code: "sidecar_missing", home: false, hint: "Repair" }]
+                { tag: "transport-unavailable-on-devices", code: "transport_unavailable", home: false, hint: "Repair" }]
     }
 
     function test_transport_failures(data) {

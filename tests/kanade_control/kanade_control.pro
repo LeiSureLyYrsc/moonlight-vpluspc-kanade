@@ -12,7 +12,7 @@ TEMPLATE = app
 #     query/fragment, default port stripped, host lowercased.
 #   * KanadeController defaults and inert behaviour when the platform/storage
 #     gate is closed: no login, no device rows, no error leakage, no crash.
-#   * The runtime manifest validator and the sidecar framing/proof helpers, which
+#   * The runtime manifest validator and the raw transport message/proof helpers, which
 #     are pure and need no Windows handle, process or socket.
 #
 # Deliberately NOT covered here (needs a Qt build + an isolation harness, and is

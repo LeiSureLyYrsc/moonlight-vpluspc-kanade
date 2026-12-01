@@ -254,6 +254,17 @@ echo Copying DLL dependencies
 copy %SOURCE_ROOT%\libs\windows\lib\%ARCH%\*.dll %DEPLOY_FOLDER%
 if !ERRORLEVEL! NEQ 0 goto Error
 
+rem The x64 MSVC build imports the Go C ABI in-process. Stage it before both
+rem WiX harvesting and portable packaging; never use the legacy transport EXE.
+if /I "%ARCH%"=="x64" if defined KANADE_TRANSPORT_DIR (
+    copy /y "%KANADE_TRANSPORT_DIR%\kanade_transport.dll" "%DEPLOY_FOLDER%\kanade_transport.dll"
+    if errorlevel 1 goto Error
+    copy /y "%KANADE_TRANSPORT_DIR%\kanade-transport-build.json" "%DEPLOY_FOLDER%\kanade-transport-build.json"
+    if errorlevel 1 goto Error
+    xcopy /e /i /y "%KANADE_TRANSPORT_DIR%\licenses" "%DEPLOY_FOLDER%\licenses\kanade-transport" >nul
+    if errorlevel 1 goto Error
+)
+
 echo Copying AntiHooking.dll
 copy %BUILD_FOLDER%\AntiHooking\%BUILD_CONFIG%\AntiHooking.dll %DEPLOY_FOLDER%
 if !ERRORLEVEL! NEQ 0 goto Error

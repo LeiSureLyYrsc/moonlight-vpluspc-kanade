@@ -1,22 +1,14 @@
+#include "producttransport.h"
 #include "kanadesidecar.h"
 
 #include "kanaderuntime.h"
 
-#include <QCoreApplication>
-#include <QDir>
-#include <QFileInfo>
 #include <QJsonDocument>
 #include <QJsonObject>
-#include <QJsonParseError>
-#include <QJsonValue>
 #include <QMutex>
 #include <QMutexLocker>
-#include <QProcess>
-#include <QProcessEnvironment>
-#include <QRandomGenerator>
 #include <QStringList>
 #include <QThread>
-#include <QtEndian>
 
 #include <atomic>
 
@@ -30,10 +22,6 @@
 #include <openssl/evp.h>
 #endif
 #endif
-
-// See kanadesidecar.h for the threat model.  Everything blocking lives on one
-// dedicated worker thread, so a hung or hostile sidecar can never block the GUI
-// thread; the owner only posts commands and receives queued signals.
 
 namespace Kanade {
 
@@ -76,9 +64,9 @@ bool keySetIsExactly(const QJsonObject& object, const QStringList& keys)
 
 enum class Inbound { Prepared, Channel, Ready, Invalid };
 
-// Server -> client message classification: exact key set per type.  There is
+    // Server -> client message classification: exact key set per type.  There is
 // deliberately no `error` message: the Go side has none, so a refusal is either
-// a closed pipe or an unknown/unexpected message, both of which are protocol
+// a terminal status or an unknown/unexpected message, both of which are protocol
 // violations handled identically (fail closed, no fabricated state).
 Inbound classifyInbound(const QJsonObject& message, QByteArray& exporter)
 {
@@ -139,388 +127,50 @@ bool envelopeMatches(const QJsonObject& message, const QString& sessionId, const
     return runText == runId && isCanonicalUuid4Text(runText);
 }
 
-#ifdef Q_OS_WIN
-
-struct ProcessIdentity {
-    QString imagePath;
-    quint64 creationTime = 0;
-};
-
-bool queryProcessIdentity(DWORD pid, ProcessIdentity& out)
-{
-    HANDLE process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
-    if (process == nullptr) {
-        return false;
-    }
-    wchar_t buffer[MAX_PATH * 4] = {};
-    DWORD size = DWORD(sizeof(buffer) / sizeof(buffer[0]));
-    bool ok = QueryFullProcessImageNameW(process, 0, buffer, &size) != FALSE;
-    if (ok) {
-        out.imagePath = QDir::cleanPath(QString::fromWCharArray(buffer, int(size)));
-        FILETIME creation = {}, exit = {}, kernel = {}, user = {};
-        if (GetProcessTimes(process, &creation, &exit, &kernel, &user)) {
-            ULARGE_INTEGER value = {};
-            value.LowPart = creation.dwLowDateTime;
-            value.HighPart = creation.dwHighDateTime;
-            out.creationTime = value.QuadPart;
-        } else {
-            ok = false;
-        }
-    }
-    CloseHandle(process);
-    return ok;
-}
-
-DWORD pipeServerPid(HANDLE pipe)
-{
-    ULONG pid = 0;
-    if (!GetNamedPipeServerProcessId(pipe, &pid)) {
-        return 0;
-    }
-    return DWORD(pid);
-}
-
-#endif // Q_OS_WIN
-
-struct PipeChannel {
-    void* pipe = nullptr;
-    void* ioEvent = nullptr;
-    void* stopEvent = nullptr;
-
-    ~PipeChannel() { close(); }
-
-    bool connected() const { return pipe != nullptr; }
-
-    void close()
-    {
-#ifdef Q_OS_WIN
-        if (pipe != nullptr) {
-            CloseHandle(static_cast<HANDLE>(pipe));
-            pipe = nullptr;
-        }
-        if (ioEvent != nullptr) {
-            CloseHandle(static_cast<HANDLE>(ioEvent));
-            ioEvent = nullptr;
-        }
-#endif
-    }
-
-    bool connectTo(const QString& pipeName, qint64 deadlineMs, QString& reason)
-    {
-#ifdef Q_OS_WIN
-        const QString native = QStringLiteral("\\\\.\\pipe\\") + pipeName;
-        const std::wstring wide(reinterpret_cast<const wchar_t*>(native.utf16()));
-        for (;;) {
-            const qint64 remaining = deadlineMs - qint64(GetTickCount64());
-            if (remaining <= 0) {
-                reason = QStringLiteral("pipe_timeout");
-                return false;
-            }
-            HANDLE handle = CreateFileW(wide.c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr,
-                                        OPEN_EXISTING, FILE_FLAG_OVERLAPPED, nullptr);
-            if (handle != INVALID_HANDLE_VALUE) {
-                pipe = handle;
-                ioEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
-                if (ioEvent == nullptr) {
-                    reason = QStringLiteral("pipe_event_failed");
-                    return false;
-                }
-                DWORD mode = PIPE_READMODE_BYTE;
-                SetNamedPipeHandleState(handle, &mode, nullptr, nullptr);
-                return true;
-            }
-            const DWORD error = GetLastError();
-            if (error != ERROR_PIPE_BUSY && error != ERROR_FILE_NOT_FOUND) {
-                reason = QStringLiteral("pipe_open_failed");
-                return false;
-            }
-            WaitNamedPipeW(wide.c_str(), DWORD(qMin<qint64>(remaining, kWorkerSliceMs)));
-        }
-#else
-        Q_UNUSED(pipeName);
-        Q_UNUSED(deadlineMs);
-        reason = QStringLiteral("unsupported");
-        return false;
-#endif
-    }
-
-    // Writes the whole buffer.  One OVERLAPPED is issued per write and stays
-    // alive until that write completes, so a wait slice can never overlap a
-    // second I/O on the same handle with a dead OVERLAPPED.
-    bool writeAll(const QByteArray& bytes, qint64 deadlineMs)
-    {
-#ifdef Q_OS_WIN
-        HANDLE handle = static_cast<HANDLE>(pipe);
-        int offset = 0;
-        while (offset < bytes.size()) {
-            const qint64 remaining = deadlineMs - qint64(GetTickCount64());
-            if (remaining <= 0) {
-                return false;
-            }
-            ResetEvent(static_cast<HANDLE>(ioEvent));
-            OVERLAPPED overlapped = {};
-            overlapped.hEvent = static_cast<HANDLE>(ioEvent);
-            DWORD written = 0;
-            const BOOL started = WriteFile(handle, bytes.constData() + offset,
-                                          DWORD(bytes.size() - offset), &written, &overlapped);
-            if (!started && GetLastError() != ERROR_IO_PENDING) {
-                return false;
-            }
-            if (started) {
-                offset += int(written);
-                continue;
-            }
-            // Pending: wait for THIS operation only.
-            HANDLE waits[2] = { static_cast<HANDLE>(ioEvent), static_cast<HANDLE>(stopEvent) };
-            for (;;) {
-                const qint64 left = deadlineMs - qint64(GetTickCount64());
-                if (left <= 0) {
-                    CancelIoEx(handle, &overlapped);
-                    return false;
-                }
-                const DWORD wait = WaitForMultipleObjects(
-                    2, waits, FALSE, DWORD(qMin<qint64>(left, kWorkerSliceMs)));
-                if (wait == WAIT_OBJECT_0 + 1) {
-                    CancelIoEx(handle, &overlapped);
-                    return false; // stop requested
-                }
-                if (wait == WAIT_OBJECT_0) {
-                    break;
-                }
-                if (wait != WAIT_TIMEOUT) {
-                    CancelIoEx(handle, &overlapped);
-                    return false;
-                }
-                // Slice expired; the operation is still the SAME one.
-            }
-            DWORD transferred = 0;
-            if (!GetOverlappedResult(handle, &overlapped, &transferred, FALSE)) {
-                return false;
-            }
-            offset += int(transferred);
-        }
-        return true;
-#else
-        Q_UNUSED(bytes);
-        Q_UNUSED(deadlineMs);
-        return false;
-#endif
-    }
-
-    // Reads one chunk.  `closed` reports peer close.  A deadline expiry returns
-    // true with an empty chunk so the caller can service queued commands; the
-    // single pending read is cancelled, never duplicated.
-    bool readSome(QByteArray& out, qint64 deadlineMs, bool& closed)
-    {
-#ifdef Q_OS_WIN
-        closed = false;
-        if (pipe == nullptr) {
-            closed = true;
-            return false;
-        }
-        HANDLE handle = static_cast<HANDLE>(pipe);
-        const qint64 remaining = deadlineMs - qint64(GetTickCount64());
-        if (remaining <= 0) {
-            return true;
-        }
-        ResetEvent(static_cast<HANDLE>(ioEvent));
-        OVERLAPPED overlapped = {};
-        overlapped.hEvent = static_cast<HANDLE>(ioEvent);
-        char buffer[4096];
-        DWORD read = 0;
-        const BOOL started = ReadFile(handle, buffer, DWORD(sizeof(buffer)), &read, &overlapped);
-        if (started) {
-            if (read == 0) {
-                closed = true;
-                return false;
-            }
-            out.append(buffer, int(read));
-            return true;
-        }
-        if (GetLastError() != ERROR_IO_PENDING) {
-            closed = true;
-            return false;
-        }
-        HANDLE waits[2] = { static_cast<HANDLE>(ioEvent), static_cast<HANDLE>(stopEvent) };
-        for (;;) {
-            const qint64 left = deadlineMs - qint64(GetTickCount64());
-            if (left <= 0) {
-                CancelIoEx(handle, &overlapped);
-                // Drain the cancellation so the OVERLAPPED outlives the I/O.
-                DWORD ignored = 0;
-                GetOverlappedResult(handle, &overlapped, &ignored, TRUE);
-                return true;
-            }
-            const DWORD wait = WaitForMultipleObjects(
-                2, waits, FALSE, DWORD(qMin<qint64>(left, kWorkerSliceMs)));
-            if (wait == WAIT_OBJECT_0 + 1) {
-                CancelIoEx(handle, &overlapped);
-                DWORD ignored = 0;
-                GetOverlappedResult(handle, &overlapped, &ignored, TRUE);
-                return true; // stop requested; the worker checks its own flag
-            }
-            if (wait == WAIT_OBJECT_0) {
-                break;
-            }
-            if (wait != WAIT_TIMEOUT) {
-                CancelIoEx(handle, &overlapped);
-                DWORD ignored = 0;
-                GetOverlappedResult(handle, &overlapped, &ignored, TRUE);
-                closed = true;
-                return false;
-            }
-            // Slice expired; still waiting on the SAME read.
-        }
-        DWORD transferred = 0;
-        if (!GetOverlappedResult(handle, &overlapped, &transferred, FALSE)) {
-            if (GetLastError() == ERROR_MORE_DATA && transferred > 0) {
-                out.append(buffer, int(transferred));
-                return true;
-            }
-            closed = true;
-            return false;
-        }
-        if (transferred == 0) {
-            closed = true;
-            return false;
-        }
-        out.append(buffer, int(transferred));
-        return true;
-#else
-        Q_UNUSED(out);
-        Q_UNUSED(deadlineMs);
-        closed = true;
-        return false;
-#endif
-    }
-};
-
 } // namespace
 
-// ---------------------------------------------------------------------------
-// Public helpers
-// ---------------------------------------------------------------------------
-
-const QString& sidecarPipePrefix()
+// No start message: this tests only the idle ABI lifecycle, not QUIC or streaming.
+int embeddedTransportSelfTest()
 {
-    static const QString prefix = QStringLiteral("Kanade-REM2-");
-    return prefix;
-}
-
-bool isSidecarPipeToken(const QString& token)
-{
-    if (token.size() != 32) {
-        return false;
+#ifdef KANADE_EMBEDDED_TRANSPORT
+    if (!embeddedTransportAvailable() || embeddedTransportIdentity().isEmpty()) {
+        return 2;
     }
-    for (const QChar c : token) {
-        const ushort u = c.unicode();
-        const bool lower = (u >= '0' && u <= '9') || (u >= 'a' && u <= 'f');
-        if (!lower) {
-            return false;
+    uint64_t closedHandle = 0;
+    for (int cycle = 0; cycle < 2; ++cycle) {
+        const uint64_t handle = kanade_transport_open();
+        if (handle == 0) {
+            return 3;
         }
-    }
-    return true;
-}
-
-QString generateSidecarPipeToken()
-{
-    quint32 words[4] = { 0, 0, 0, 0 };
-    QRandomGenerator::system()->fillRange(words, 4);
-    QByteArray raw(16, Qt::Uninitialized);
-    for (int i = 0; i < 4; ++i) {
-        raw[i * 4 + 0] = static_cast<char>(words[i] & 0xff);
-        raw[i * 4 + 1] = static_cast<char>((words[i] >> 8) & 0xff);
-        raw[i * 4 + 2] = static_cast<char>((words[i] >> 16) & 0xff);
-        raw[i * 4 + 3] = static_cast<char>((words[i] >> 24) & 0xff);
-    }
-    const QString token = QString::fromLatin1(raw.toHex());
-    return isSidecarPipeToken(token) ? token : QString();
-}
-
-QString sidecarPipeName(const QString& token)
-{
-    if (!isSidecarPipeToken(token)) {
-        return QString();
-    }
-    return QStringLiteral("\\\\.\\pipe\\") + sidecarPipePrefix() + token;
-}
-
-QStringList sidecarChildArguments(const QString& token, qint64 parentPid)
-{
-    // The Go side parses EXACTLY five argv entries in this order and refuses
-    // everything else (no `=` form, no aliases, no repeats, no leading zero on
-    // the pid).  Producing anything else here would be a launch that can only
-    // fail, so the token/pid are validated to the same rules first.
-    if (!isSidecarPipeToken(token) || parentPid <= 0) {
-        return QStringList();
-    }
-    const QString pid = QString::number(parentPid);
-    if (pid.isEmpty() || pid.size() > 10 || pid.startsWith(QLatin1Char('0'))) {
-        return QStringList();
-    }
-    return { QStringLiteral("--pipe"), token, QStringLiteral("--parent-pid"), pid };
-}
-
-QByteArray encodeSidecarFrame(const QJsonObject& message)
-{
-    const QByteArray payload = QJsonDocument(message).toJson(QJsonDocument::Compact);
-    if (payload.size() < kSidecarMinFrameBytes || payload.size() > kSidecarMaxFrameBytes) {
-        return QByteArray();
-    }
-    QByteArray frame(4, Qt::Uninitialized);
-    qToLittleEndian<quint32>(static_cast<quint32>(payload.size()),
-                             reinterpret_cast<uchar*>(frame.data()));
-    frame.append(payload);
-    return frame;
-}
-
-QList<QJsonObject> SidecarFrameReader::feed(const QByteArray& chunk)
-{
-    QList<QJsonObject> messages;
-    if (m_failed) {
-        return messages;
-    }
-    m_buffer.append(chunk);
-    while (m_buffer.size() >= 4) {
-        const quint32 length = qFromLittleEndian<quint32>(
-            reinterpret_cast<const uchar*>(m_buffer.constData()));
-        if (length < static_cast<quint32>(kSidecarMinFrameBytes)
-            || length > static_cast<quint32>(kSidecarMaxFrameBytes)) {
-            m_failed = true;
-            m_failureReason = QStringLiteral("frame_length_invalid");
-            m_buffer.clear();
-            return messages;
+        uint8_t buffer[KANADE_TRANSPORT_MAX_FRAME];
+        const int32_t idle = kanade_transport_poll(handle, buffer, sizeof(buffer));
+        const bool staleClosed = closedHandle == 0 ||
+            (closedHandle != handle && kanade_transport_poll(closedHandle, buffer, sizeof(buffer)) < 0);
+        kanade_transport_close(handle);
+        kanade_transport_close(handle);
+        if (idle != 0 || !staleClosed || kanade_transport_poll(handle, buffer, sizeof(buffer)) >= 0) {
+            return 4;
         }
-        if (m_buffer.size() < 4 + static_cast<int>(length)) {
-            break;
-        }
-        const QByteArray payload = m_buffer.mid(4, static_cast<int>(length));
-        m_buffer.remove(0, 4 + static_cast<int>(length));
-
-        QJsonParseError parseError = {};
-        const QJsonDocument document = QJsonDocument::fromJson(payload, &parseError);
-        if (parseError.error != QJsonParseError::NoError || !document.isObject()) {
-            m_failed = true;
-            m_failureReason = QStringLiteral("frame_not_json_object");
-            return messages;
-        }
-        // Strict canonical compact JSON: whitespace, another key order, an
-        // escaped spelling or a duplicate key all change the re-serialization.
-        if (document.toJson(QJsonDocument::Compact) != payload) {
-            m_failed = true;
-            m_failureReason = QStringLiteral("frame_not_canonical");
-            return messages;
-        }
-        messages.append(document.object());
+        closedHandle = handle;
     }
-    return messages;
+    return 0;
+#else
+    return 2;
+#endif
 }
+#undef KANADE_STRINGIFY
+#undef KANADE_STRINGIFY_VALUE
 
-void SidecarFrameReader::clear()
+QJsonObject decodeTransportMessage(const QByteArray& payload)
 {
-    m_buffer.clear();
-    m_failed = false;
-    m_failureReason.clear();
+    if (payload.isEmpty() || payload.size() > kTransportMaxMessageBytes) {
+        return {};
+    }
+    const QJsonDocument document = QJsonDocument::fromJson(payload);
+    if (!document.isObject() || document.toJson(QJsonDocument::Compact) != payload) {
+        return {};
+    }
+    return document.object();
 }
 
 QByteArray signActivationProof(const QByteArray& seedBase64, const QByteArray& message)
@@ -574,25 +224,25 @@ QString sidecarFaultReason(SidecarFault fault)
     case SidecarFault::NotConfigured:
         return QStringLiteral("runtime_unconfigured");
     case SidecarFault::ExecutableUnverified:
-        return QStringLiteral("sidecar_unverified");
+        return QStringLiteral("transport_unverified");
     case SidecarFault::LaunchFailed:
-        return QStringLiteral("sidecar_launch_failed");
+        return QStringLiteral("transport_open_failed");
     case SidecarFault::PeerNotProven:
-        return QStringLiteral("sidecar_unverified");
+        return QStringLiteral("transport_unverified");
     case SidecarFault::PipeUnavailable:
-        return QStringLiteral("sidecar_pipe_lost");
+        return QStringLiteral("transport_closed");
     case SidecarFault::PipeLost:
-        return QStringLiteral("sidecar_pipe_lost");
+        return QStringLiteral("transport_closed");
     case SidecarFault::ProtocolViolation:
-        return QStringLiteral("sidecar_protocol_error");
+        return QStringLiteral("transport_protocol_error");
     case SidecarFault::PeerRejected:
         return QStringLiteral("activation_failed");
     case SidecarFault::ReadyTimeout:
-        return QStringLiteral("sidecar_launch_failed");
+        return QStringLiteral("transport_open_failed");
     case SidecarFault::Stopped:
-        return QStringLiteral("sidecar_exited");
+        return QStringLiteral("transport_closed");
     }
-    return QStringLiteral("sidecar_protocol_error");
+    return QStringLiteral("transport_protocol_error");
 }
 
 // ---------------------------------------------------------------------------
@@ -632,12 +282,9 @@ signals:
     void channel(QByteArray exporter, quint64 sequence);
     void ready(quint64 sequence);
     void faulty(Kanade::SidecarFault fault, QString reason);
-    void ended();
 
 private:
     bool sendObject(const QJsonObject& object);
-    bool verifyAndLaunch(QString& reason);
-    bool provePeer(QString& reason);
     Kanade::SidecarFault handshake(QString& reason);
 
     SidecarPlan m_plan;
@@ -653,114 +300,33 @@ private:
 
     std::atomic<bool> m_stop{ false };
 
-    void* m_stopEvent = nullptr;
-    void* m_exeHandle = nullptr;
-    QList<void*> m_directoryHandles;
-    qint64 m_childPid = 0;
-    quint64 m_peerCreated = 0;
-    QProcess* m_process = nullptr;
-    PipeChannel m_channel;
-    SidecarFrameReader m_reader;
+    quint64 m_handle = 0;
     quint64 m_sequence = 0;
     bool m_preparedSeen = false;
     bool m_channelSeen = false;
+    bool m_authorizeSent = false;
     bool m_readySeen = false;
 };
 
 bool KanadeSidecar::Worker::sendObject(const QJsonObject& object)
 {
-    const QByteArray frame = encodeSidecarFrame(object);
-    if (frame.isEmpty()) {
-        return false;
-    }
-    return m_channel.writeAll(frame, m_deadlineMs);
-}
-
-bool KanadeSidecar::Worker::verifyAndLaunch(QString& reason)
-{
-#ifdef Q_OS_WIN
-    // One trust anchor for both the manifest and the executable:
-    // openPinnedLaunchTarget() walks the chain from the approved root, opens
-    // every ancestor WITHOUT delete share (so nothing can be renamed or
-    // re-pointed), hashes the image from the returned handle, and hands the
-    // handles back so they stay open across process creation.
-    if (!openPinnedLaunchTarget(m_plan.approvedRoot, m_plan.executablePath,
-                                m_plan.executableSha256, m_exeHandle, m_directoryHandles,
-                                reason)) {
-        reason = QStringLiteral("executable_unverified");
-        return false;
-    }
-
-    const QStringList arguments =
-        sidecarChildArguments(m_plan.pipeToken, qint64(QCoreApplication::applicationPid()));
-    if (arguments.isEmpty()) {
-        reason = QStringLiteral("launch_arguments_invalid");
-        return false;
-    }
-
-    m_process = new QProcess();
-    m_process->setProgram(m_plan.executablePath);
-    m_process->setArguments(arguments);
-    // Explicitly EMPTY environment: no inherited variable reaches the child,
-    // and no credential is ever passed this way.
-    m_process->setProcessEnvironment(QProcessEnvironment());
-    m_process->setWorkingDirectory(QFileInfo(m_plan.executablePath).absolutePath());
-    m_process->setStandardInputFile(QProcess::nullDevice());
-    m_process->setStandardOutputFile(QProcess::nullDevice());
-    m_process->setStandardErrorFile(QProcess::nullDevice());
-    m_process->start();
-    const qint64 remaining = m_deadlineMs - qint64(GetTickCount64());
-    if (remaining <= 0 || !m_process->waitForStarted(int(qMin<qint64>(remaining, 5000)))) {
-        reason = QStringLiteral("launch_failed");
-        return false;
-    }
-    m_childPid = qint64(m_process->processId());
-    if (m_childPid <= 0) {
-        reason = QStringLiteral("launch_failed");
-        return false;
-    }
-    return true;
+#ifdef KANADE_EMBEDDED_TRANSPORT
+    QByteArray payload = QJsonDocument(object).toJson(QJsonDocument::Compact);
+    const bool accepted = !payload.isEmpty() && payload.size() <= kTransportMaxMessageBytes
+        && kanade_transport_send(m_handle, reinterpret_cast<const uint8_t*>(payload.constData()),
+                                 uint32_t(payload.size())) == 0;
+    payload.fill('\0');
+    return accepted;
 #else
-    reason = QStringLiteral("unsupported");
-    return false;
-#endif
-}
-
-bool KanadeSidecar::Worker::provePeer(QString& reason)
-{
-#ifdef Q_OS_WIN
-    if (!m_channel.connectTo(sidecarPipePrefix() + m_plan.pipeToken, m_deadlineMs, reason)) {
-        return false;
-    }
-    const DWORD serverPid = pipeServerPid(static_cast<HANDLE>(m_channel.pipe));
-    if (serverPid == 0 || qint64(serverPid) != m_childPid) {
-        reason = QStringLiteral("peer_not_proven");
-        return false;
-    }
-    ProcessIdentity identity;
-    if (!queryProcessIdentity(serverPid, identity)) {
-        reason = QStringLiteral("peer_not_proven");
-        return false;
-    }
-    if (identity.imagePath.compare(QDir::cleanPath(m_plan.executablePath), Qt::CaseInsensitive)
-        != 0) {
-        reason = QStringLiteral("peer_not_proven");
-        return false;
-    }
-    m_peerCreated = identity.creationTime;
-    return true;
-#else
-    reason = QStringLiteral("unsupported");
+    Q_UNUSED(object);
     return false;
 #endif
 }
 
 Kanade::SidecarFault KanadeSidecar::Worker::handshake(QString& reason)
 {
-    // First frame only after the peer is proven.  Wire shape is EXACTLY
-    // windows-sidecar-ipc-v1 (`protocol.Parse`): role/local/peer/local_seed/
-    // peer_key, where `local` and `peer` are plain "ipv4:port" STRINGS.  No
-    // extra object, field or error payload, and the role is this client end.
+#ifdef KANADE_EMBEDDED_TRANSPORT
+    // Preserve the REM2 envelope; the ABI accepts one raw JSON message per send.
     QJsonObject start;
     start.insert(QLatin1String(kVersionKey), kSidecarProtocolVersion);
     start.insert(QLatin1String(kSessionIdKey), m_sessionId);
@@ -779,17 +345,18 @@ Kanade::SidecarFault KanadeSidecar::Worker::handshake(QString& reason)
 
     for (;;) {
         if (m_stop.load()) {
-            // An explicit `stop` frame (base fields only) is the contract's
-            // orderly end; closing the pipe without it would look like a
-            // parent crash to the sidecar.
             QJsonObject stop;
             stop.insert(QLatin1String(kVersionKey), kSidecarProtocolVersion);
             stop.insert(QLatin1String(kSessionIdKey), m_sessionId);
             stop.insert(QLatin1String(kRunIdKey), m_runId);
             stop.insert(QLatin1String(kTypeKey), kTypeStop);
-            sendObject(stop); // best effort: the pipe may already be gone
+            sendObject(stop); // best effort; close is authoritative
             reason = QStringLiteral("stopped");
             return SidecarFault::Stopped;
+        }
+        if (qint64(GetTickCount64()) >= m_deadlineMs) {
+            reason = QStringLiteral("transport_deadline_expired");
+            return SidecarFault::ReadyTimeout;
         }
         qint64 deadline = 0;
         bool renew = false;
@@ -814,33 +381,27 @@ Kanade::SidecarFault KanadeSidecar::Worker::handshake(QString& reason)
                 reason = QStringLiteral("command_not_sent");
                 return SidecarFault::PipeLost;
             }
-            // The loop's own read window follows the authorized deadline; the
-            // sidecar re-checks it against its own clock and its own 90 s cap.
-            if (deadline > m_deadlineMs) {
-                m_deadlineMs = deadline;
-            }
+            m_authorizeSent = true;
+            m_deadlineMs = deadline;
         }
 
-        bool closed = false;
-        QByteArray chunk;
-        // Bound the read to one short slice so queued authorize/renew/stop
-        // commands are serviced promptly.  The sidecar enforces the real relay
-        // gate on its own clock, so a slice expiry is not a failure and must not
-        // spin: each iteration blocks for at most kWorkerSliceMs.
-        const qint64 readDeadline = qint64(GetTickCount64()) + kWorkerSliceMs;
-        if (!m_channel.readSome(chunk, readDeadline, closed)) {
-            reason = closed ? QStringLiteral("pipe_closed") : QStringLiteral("read_failed");
+        uint8_t buffer[kTransportMaxMessageBytes];
+        const int32_t size = kanade_transport_poll(m_handle, buffer, sizeof(buffer));
+        if (size < 0) {
+            reason = QStringLiteral("transport_closed");
             return SidecarFault::PipeLost;
         }
-        if (chunk.isEmpty()) {
+        if (size == 0) {
+            QThread::msleep(kWorkerSliceMs);
             continue;
         }
-        const QList<QJsonObject> messages = m_reader.feed(chunk);
-        if (m_reader.failed()) {
-            reason = m_reader.failureReason();
+        if (size > kTransportMaxMessageBytes) {
+            reason = QStringLiteral("transport_protocol_error");
             return SidecarFault::ProtocolViolation;
         }
-        for (const QJsonObject& message : messages) {
+        const QJsonObject message = decodeTransportMessage(
+            QByteArray(reinterpret_cast<const char*>(buffer), size));
+        {
             if (!envelopeMatches(message, m_sessionId, m_runId)) {
                 reason = QStringLiteral("envelope_mismatch");
                 return SidecarFault::ProtocolViolation;
@@ -872,7 +433,7 @@ Kanade::SidecarFault KanadeSidecar::Worker::handshake(QString& reason)
                 Q_EMIT channel(exporter, m_sequence);
                 break;
             case Inbound::Ready:
-                if (!m_preparedSeen || !m_channelSeen || m_readySeen) {
+                if (!m_preparedSeen || !m_channelSeen || m_readySeen || !m_authorizeSent) {
                     reason = QStringLiteral("unexpected_ready");
                     return SidecarFault::ProtocolViolation;
                 }
@@ -887,61 +448,33 @@ Kanade::SidecarFault KanadeSidecar::Worker::handshake(QString& reason)
             }
         }
     }
+#else
+    reason = QStringLiteral("transport_unavailable");
+    return SidecarFault::NotConfigured;
+#endif
 }
 
 void KanadeSidecar::Worker::execute()
 {
-#ifdef Q_OS_WIN
-    m_stopEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
-    if (m_stopEvent == nullptr) {
-        Q_EMIT faulty(SidecarFault::LaunchFailed, QStringLiteral("event_failed"));
-        Q_EMIT ended();
-        return;
+#ifdef KANADE_EMBEDDED_TRANSPORT
+    if (embeddedTransportAvailable() && !m_stop.load()) {
+        m_handle = kanade_transport_open();
     }
-    m_channel.stopEvent = m_stopEvent;
-#endif
-
-    QString reason;
-    if (!verifyAndLaunch(reason)) {
-        Q_EMIT faulty(reason == QStringLiteral("launch_failed") ? SidecarFault::LaunchFailed
-                                                               : SidecarFault::ExecutableUnverified,
-                      reason);
-    } else if (!provePeer(reason)) {
-        Q_EMIT faulty(reason == QStringLiteral("peer_not_proven")
-                          ? SidecarFault::PeerNotProven
-                          : SidecarFault::PipeUnavailable,
-                      reason);
-    } else {
+    if (m_handle != 0) {
         Q_EMIT launched();
+        QString reason;
         const SidecarFault result = handshake(reason);
+        kanade_transport_close(m_handle);
+        m_handle = 0;
         if (result != SidecarFault::Stopped) {
             Q_EMIT faulty(result, reason);
         }
+    } else if (!m_stop.load()) {
+        Q_EMIT faulty(SidecarFault::LaunchFailed, QStringLiteral("transport_open_failed"));
     }
-
-    if (m_process != nullptr) {
-        // Teardown: close our pipe end so the child sees EOF, wait briefly,
-        // then kill only if it refuses to exit.
-        m_channel.close();
-        if (m_process->state() != QProcess::NotRunning) {
-            m_process->waitForFinished(2000);
-        }
-        if (m_process->state() != QProcess::NotRunning) {
-            m_process->kill();
-            m_process->waitForFinished(2000);
-        }
-        delete m_process;
-        m_process = nullptr;
-    }
-#ifdef Q_OS_WIN
-    closePinnedLaunchHandles(m_exeHandle, m_directoryHandles);
-    m_exeHandle = nullptr;
-    if (m_stopEvent != nullptr) {
-        CloseHandle(static_cast<HANDLE>(m_stopEvent));
-        m_stopEvent = nullptr;
-    }
+#else
+    Q_EMIT faulty(SidecarFault::NotConfigured, QStringLiteral("transport_unavailable"));
 #endif
-    Q_EMIT ended();
 }
 
 // ---------------------------------------------------------------------------
@@ -970,44 +503,23 @@ KanadeSidecar::KanadeSidecar(QObject* parent)
 
 KanadeSidecar::~KanadeSidecar()
 {
-    // Destructor contract: never leave a running thread or child behind.  The
-    // worker's own waits are all stop/deadline driven (50 ms slices plus a
-    // bounded 2 s + 2 s process teardown), so this is bounded, but it is the
-    // one place that may block; normal stops use the asynchronous path.
     if (m_worker != nullptr) {
         m_worker->requestStop();
     }
     if (m_thread != nullptr) {
-        const bool running = m_thread->isRunning();
-        if (running) {
-            m_thread->wait(10000);
-        }
-        // The thread normally deletes itself via finished()->deleteLater(); at
-        // shutdown that may never run, so take ownership back explicitly and
-        // delete only when it is definitively not running.
-        m_thread->disconnect(this);
-        if (!m_thread->isRunning()) {
-            delete m_thread;
-        }
-        m_thread = nullptr;
+        m_thread->wait(); // synchronous ABI close completes before worker destruction
+        delete m_thread;
     }
-    if (m_worker != nullptr) {
-        // The `ended` handler normally deletes the worker; if we got here first
-        // (application shutdown), it is still safe to delete now because the
-        // thread above has already finished.
-        m_worker->disconnect(this);
-        delete m_worker;
-        m_worker = nullptr;
-    }
+    delete m_worker;
 }
 
 bool KanadeSidecar::configure(const SidecarPlan& plan, QString* reasonOut)
 {
     if (m_state == State::Launching || m_state == State::Handshaking
         || m_state == State::Prepared || m_state == State::Channeled
-        || m_state == State::Ready || m_state == State::Stopping) {
+        || m_state == State::Ready || m_state == State::Stopping || m_thread != nullptr) {
         if (reasonOut != nullptr) {
-            *reasonOut = QStringLiteral("sidecar_busy");
+            *reasonOut = QStringLiteral("transport_busy");
         }
         return false;
     }
@@ -1027,8 +539,7 @@ bool KanadeSidecar::configure(const SidecarPlan& plan, QString* reasonOut)
         && !isForbiddenOuterPort(peerEndpoint.port)
         && plan.localQuic != plan.peerQuic;
 
-    const bool ok = !plan.approvedRoot.isEmpty() && !plan.executablePath.isEmpty()
-        && isCanonicalSha256Hex(plan.executableSha256) && isCanonicalUuid4Text(plan.hostId)
+    const bool ok = embeddedTransportAvailable() && isCanonicalUuid4Text(plan.hostId)
         && isCanonicalUuid4Text(plan.hostInstallationId) && plan.hostKeyVersion >= 1
         && isCanonicalEd25519PublicKey(plan.hostPublicKey) && endpointsParsed
         && plan.handshakeTimeoutMs >= kManagedMinHandshakeMs
@@ -1040,6 +551,7 @@ bool KanadeSidecar::configure(const SidecarPlan& plan, QString* reasonOut)
         return false;
     }
     m_plan = plan;
+    m_configured = true;
     m_fault = SidecarFault::None;
     setState(State::Idle);
     return true;
@@ -1054,7 +566,7 @@ void KanadeSidecar::start(const QString& sessionId, const QString& runId,
     }
     if (m_state == State::Launching || m_state == State::Handshaking
         || m_state == State::Prepared || m_state == State::Channeled
-        || m_state == State::Ready || m_state == State::Stopping) {
+        || m_state == State::Ready || m_state == State::Stopping || m_thread != nullptr) {
         return;
     }
     if (!isCanonicalUuid4Text(sessionId) || !isCanonicalUuid4Text(runId)) {
@@ -1080,22 +592,14 @@ void KanadeSidecar::start(const QString& sessionId, const QString& runId,
     const qint64 handshakeDeadline =
         qMin<qint64>(absoluteDeadlineMs, now + m_plan.handshakeTimeoutMs);
 
-    SidecarPlan plan = m_plan;
-    const QString token = generateSidecarPipeToken();
-    if (token.isEmpty()) {
-        fail(SidecarFault::LaunchFailed, QStringLiteral("token_failed"));
-        return;
-    }
-    plan.pipeToken = token;
-
     m_channelBinding.clear();
     m_inboundSequence = 0;
-    m_childPid = 0;
+    m_channelSequence = 0;
     m_lastDeadlineMs = 0;
     m_authorized = false;
     m_fault = SidecarFault::None;
 
-    auto* worker = new Worker(plan, sessionId, runId, localSeed, handshakeDeadline);
+    auto* worker = new Worker(m_plan, sessionId, runId, localSeed, handshakeDeadline);
     connect(worker, &Worker::launched, this, [this] {
         if (m_state == State::Launching) {
             setState(State::Handshaking);
@@ -1109,11 +613,12 @@ void KanadeSidecar::start(const QString& sessionId, const QString& runId,
     });
     connect(worker, &Worker::channel, this, [this](QByteArray exporter, quint64 sequence) {
         m_inboundSequence = sequence;
-        m_channelBinding = exporter;
         if (m_state == State::Prepared) {
+            m_channelBinding = exporter;
+            m_channelSequence = sequence;
             setState(State::Channeled);
+            Q_EMIT channelReady(exporter);
         }
-        Q_EMIT channelReady(exporter);
     });
     connect(worker, &Worker::ready, this, [this](quint64 sequence) {
         m_inboundSequence = sequence;
@@ -1124,27 +629,18 @@ void KanadeSidecar::start(const QString& sessionId, const QString& runId,
     });
     connect(worker, &Worker::faulty, this,
             [this](SidecarFault sidecarFault, QString reason) { fail(sidecarFault, reason); });
-    connect(worker, &Worker::ended, this, [this, worker] {
+    m_worker = worker;
+    m_thread = new Thread(worker, this);
+    connect(m_thread, &QThread::finished, this, [this] {
+        delete m_worker;
+        m_worker = nullptr;
+        m_thread->deleteLater();
+        m_thread = nullptr;
         if (m_state != State::Failed && m_state != State::Stopped) {
             setState(State::Stopped);
             Q_EMIT stopped();
         }
-        // `ended` is emitted as the last statement of execute(), so run() is
-        // already unwinding.  Do NOT block here (GUI thread): quit and let the
-        // thread's own finished()->deleteLater() reap it.
-        if (m_thread != nullptr) {
-            m_thread->quit();
-            m_thread = nullptr;
-        }
-        worker->deleteLater();
-        m_worker = nullptr;
     });
-
-    m_worker = worker;
-    m_thread = new Thread(worker, this);
-    // The thread object deletes itself once run() returns; the member pointer is
-    // only a handle for "still running", cleared by the `ended` handler.
-    connect(m_thread, &QThread::finished, m_thread, &QObject::deleteLater);
     setState(State::Launching);
     m_thread->start();
 }
@@ -1192,9 +688,8 @@ void KanadeSidecar::renewLease(qint64 absoluteDeadlineMs)
 
 void KanadeSidecar::stopSidecar()
 {
-    // Asynchronous by contract: request the stop and return immediately.  The
-    // worker notices within one 50 ms slice and tears the child down; the
-    // `ended` handler then finalises.  Only the destructor waits.
+    // The worker notices within one poll interval and closes the ABI handle.
+    // Only the destructor joins the worker synchronously.
     if (m_worker == nullptr) {
         if (m_state != State::Idle && m_state != State::Stopped && m_state != State::Failed) {
             setState(State::Stopped);
