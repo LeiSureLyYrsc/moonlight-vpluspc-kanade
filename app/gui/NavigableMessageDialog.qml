@@ -16,8 +16,15 @@ NavigableDialog {
     property string helpText
     property string helpUrl : "https://github.com/moonlight-stream/moonlight-docs/wiki/Troubleshooting"
     property string helpTextSeparator : " "
+    // Opt in for confirmations that must never inherit a style's default OK.
+    property bool requireExplicitConfirmation: false
+    focus: requireExplicitConfirmation
 
     onOpened: {
+        if (requireExplicitConfirmation) {
+            dialogBody.forceActiveFocus(Qt.TabFocusReason)
+            return
+        }
         // Focus a safe default so a single gamepad A press (Return) can't
         // confirm a destructive action: DialogButtonBox orders buttons per
         // platform layout (affirmative leftmost on Windows, rightmost on
@@ -37,7 +44,33 @@ NavigableDialog {
     // background 不再自己覆盖，直接用 NavigableDialog 的 Panel（方角 + 硬投影 + 粗条）
 
     RowLayout {
+        id: dialogBody
         spacing: Theme.spaceLg
+
+        // The body is the initial keyboard target, regardless of how the
+        // style orders (or focuses) its standard buttons.
+        Keys.onPressed: function(event) {
+            if (!dialog.requireExplicitConfirmation)
+                return
+            switch (event.key) {
+            case Qt.Key_Return:
+            case Qt.Key_Enter:
+            case Qt.Key_Escape:
+                event.accepted = true
+                dialog.reject()
+                break
+            case Qt.Key_Tab:
+            case Qt.Key_Backtab:
+            case Qt.Key_Left:
+            case Qt.Key_Right:
+                const cancel = dialogButtonBox.standardButton(Dialog.Cancel)
+                if (cancel) {
+                    event.accepted = true
+                    cancel.forceActiveFocus(Qt.TabFocusReason)
+                }
+                break
+            }
+        }
 
         // 转圈换成一格格点亮的方块，和风格里「零模糊、纯几何」一致
         Row {
@@ -110,6 +143,17 @@ NavigableDialog {
         background: Item {}
 
         delegate: HardButton {
+            // Native styles can omit buttons from the tab chain. Keep the
+            // explicit choice reachable with Tab or the direction keys.
+            Binding on focusPolicy {
+                when: dialog.requireExplicitConfirmation
+                value: Qt.StrongFocus
+            }
+            Keys.onEscapePressed: function(event) {
+                event.accepted = dialog.requireExplicitConfirmation
+                if (event.accepted)
+                    dialog.reject()
+            }
             Keys.onReturnPressed: clicked()
             Keys.onEnterPressed: clicked()
             Keys.onRightPressed: nextItemInFocusChain(true).forceActiveFocus(Qt.TabFocusReason)

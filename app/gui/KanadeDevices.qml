@@ -1244,6 +1244,7 @@ FocusScope {
     NavigableMessageDialog {
         id: httpConsentDialog
         objectName: "kanadeHttpConsent"
+        requireExplicitConfirmation: true
         property string endpoint: ""
         standardButtons: Dialog.Ok | Dialog.Cancel
         textFormat: Text.PlainText

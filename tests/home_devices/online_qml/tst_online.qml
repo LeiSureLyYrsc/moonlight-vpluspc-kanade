@@ -217,14 +217,19 @@ TestCase {
         const field = control(source, "kanadeServiceAddress")
         const signIn = control(source, "kanadeStartSignIn")
         const dialog = findChild(source, "kanadeHttpConsent")
+        // Bring the fixture window (not the runner's TestCase window) into
+        // the keyboard focus chain before opening the modal popup.
+        window.requestActivate()
+        tryCompare(window, "active", true)
+        field.forceActiveFocus(Qt.TabFocusReason)
+        tryCompare(field, "activeFocus", true)
         field.text = "HTTP://KANade.example/"
-        mouseClick(signIn)
+        keyClick(Qt.Key_Return)
         tryCompare(dialog, "opened", true)
         verify(dialog.text.indexOf("http://kanade.example:80") !== -1)
         verify(dialog.text.indexOf("device public keys") !== -1)
         verify(dialog.text.indexOf("Stream media is still encrypted") !== -1)
         compare(KanadeController.loginCount, 0)
-        tryCompare(dialog.footer.standardButton(Dialog.Cancel), "activeFocus", true)
         keyClick(Qt.Key_Return)
         tryCompare(dialog, "visible", false)
         compare(KanadeController.loginCount, 0)
@@ -252,6 +257,30 @@ TestCase {
         compare(KanadeController.loginCount, 1)
         compare(KanadeController.lastLoginAddress, "http://kanade.example:8080")
         compare(KanadeController.confirmedHttpAddress, KanadeController.lastLoginAddress)
+    }
+
+    function test_http_consent_requires_keyboard_navigation_to_ok() {
+        KanadeController.authenticated = false
+        const source = stackView.push(management, {}, StackView.Immediate)
+        const field = control(source, "kanadeServiceAddress")
+        const dialog = findChild(source, "kanadeHttpConsent")
+        window.requestActivate()
+        tryCompare(window, "active", true)
+        field.forceActiveFocus(Qt.TabFocusReason)
+        tryCompare(field, "activeFocus", true)
+        field.text = "http://kanade.example:8080"
+
+        for (const activationKey of [Qt.Key_Escape, Qt.Key_Enter]) {
+            field.forceActiveFocus(Qt.TabFocusReason)
+            keyClick(Qt.Key_Return)
+            tryCompare(dialog, "opened", true)
+            keyClick(Qt.Key_Right) // Start with the safe action.
+            keyClick(Qt.Key_Right) // Move deliberately to OK.
+            compare(KanadeController.loginCount, 0)
+            keyClick(activationKey)
+            tryCompare(dialog, "visible", false)
+            compare(KanadeController.loginCount, activationKey === Qt.Key_Enter ? 1 : 0)
+        }
     }
 
     function test_invalid_http_does_not_fall_back_and_https_does_not_prompt() {
