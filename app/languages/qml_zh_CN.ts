@@ -4147,7 +4147,7 @@
 <context>
     <name>KanadeDevices</name>
     <message>
-        <source>Connect from Computers or Devices. Online mode requires a reachable host on the same LAN or a private overlay network; it never switches to a saved local PC.</source>
+        <source>Connect from Computers or Device list. Online mode requires a reachable host on the same LAN or a private overlay network; it never switches to a saved local PC.</source>
         <translation>可从计算机列表或设备列表连接。在线模式要求主机在同一局域网或可达的私有虚拟网络上，不会改为连接已保存的本地电脑。</translation>
     </message>
     <message>
@@ -4159,7 +4159,7 @@
         <translation>在线数据目录</translation>
     </message>
     <message>
-        <source>Online setup is ready. Connect from Computers or Devices.</source>
+        <source>Online setup is ready. Connect from Computers or Device list.</source>
         <translation>在线配置已就绪。可从计算机列表或设备列表连接。</translation>
     </message>
     <message>
@@ -4851,16 +4851,16 @@ Someone on the network could intercept your authorization or session token. Use 
         <translation>主机没有返回任何应用。</translation>
     </message>
     <message>
-        <source>Devices</source>
-        <translation>设备</translation>
+        <source>Device list</source>
+        <translation>设备列表</translation>
     </message>
     <message>
         <source>Devices authorized with this installation. Removing an authorization never changes Sunshine pairing on the host.</source>
         <translation>已用此安装授权的设备。移除授权不会改变主机上的 Sunshine 配对。</translation>
     </message>
     <message>
-        <source>No devices added yet. Adding a device works with the device code shown on the host.</source>
-        <translation>尚未添加设备。添加设备需要主机上显示的设备码。</translation>
+        <source>No devices added yet. Use the device code shown on the host to add one.</source>
+        <translation>尚未添加设备。使用主机上显示的设备码添加设备。</translation>
     </message>
     <message>
         <source>Unnamed host</source>

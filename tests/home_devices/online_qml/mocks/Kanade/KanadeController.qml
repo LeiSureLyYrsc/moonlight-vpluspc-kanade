@@ -33,11 +33,17 @@ QtObject {
     property int startCount: 0
     property int cancelCount: 0
     property int pairCount: 0
+    property int refreshCount: 0
     property QtObject fixtureSession: QtObject {}
     signal onlineChanged()
     signal nativeChanged()
 
     function reset() {
+        authenticated = true
+        origin = "https://kanade.example"
+        pairState = ""
+        devices = [{ grantId: "grant-1", hostId: "host-1", name: "Test host",
+                     nativePairing: "unknown", connectionState: "idle", presence: "online" }]
         blocker = ""
         lastGrant = ""
         lastHost = ""
@@ -45,6 +51,7 @@ QtObject {
         startCount = 0
         cancelCount = 0
         pairCount = 0
+        refreshCount = 0
         onlineState = "idle"
         onlineStopReason = ""
         onlineErrorCode = ""
@@ -105,6 +112,6 @@ QtObject {
         onlineState = "closed"
         onlineChanged()
     }
-    function refreshDevices() {}
+    function refreshDevices() { refreshCount++ }
     function disableCredentialDumps() {}
 }

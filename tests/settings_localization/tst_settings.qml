@@ -65,6 +65,8 @@ TestCase {
 
     function checkOnlineTransportChinese() {
         compare(qsTranslate("KanadeDevices", "Account overview"), "账号概览")
+        compare(qsTranslate("KanadeDevices", "Add device"), "添加设备")
+        compare(qsTranslate("KanadeDevices", "Device list"), "设备列表")
         compare(qsTranslate("KanadeConnectButton", "Connect"), "连接")
         compare(qsTranslate("KanadeConnectionDialog", "Automatic online connections require an HTTPS Kanade address. Sign in again using HTTPS; a private network alone does not replace HTTPS."),
                 "自动在线连接需要 HTTPS 格式的 Kanade 地址。请使用 HTTPS 重新登录；仅使用私有网络不能代替 HTTPS。")

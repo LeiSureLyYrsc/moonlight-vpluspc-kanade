@@ -17,7 +17,8 @@ import "theme"
 // the window's single KanadeConnectionDialog.
 FocusScope {
     id: page
-    property int section: 0
+    enum Section { Account, AddDevice, DeviceList }
+    property int section: KanadeDevices.Account
     property string runtimeFolderError: ""
 
     PlatformDialogs.FolderDialog {
@@ -28,7 +29,7 @@ FocusScope {
     }
 
     function selectSection(index) {
-        if (index === 1 && !authenticated)
+        if (index !== KanadeDevices.Account && (!supported || !authenticated))
             return
         if (section !== index) {
             clearSecrets()
@@ -37,12 +38,25 @@ FocusScope {
         }
     }
 
-    onAuthenticatedChanged: if (!authenticated) selectSection(0)
+    function resetAccountInputs() {
+        clearSecrets()
+        addMethod = "password"
+        removeGrantDialog.close()
+    }
+
+    onAuthenticatedChanged: {
+        resetAccountInputs()
+        if (!authenticated)
+            selectSection(KanadeDevices.Account)
+    }
+
+    onAccountOriginChanged: resetAccountInputs()
 
     objectName: qsTr("Online devices")
 
     readonly property bool supported: KanadeController.supported
     readonly property bool authenticated: KanadeController.authenticated
+    readonly property string accountOrigin: KanadeController.origin
     readonly property string errorText: errorMessageFor(KanadeController.errorCode)
 
     // 等待主机批准的请求：只由控制器状态决定，不看 busy ——
@@ -248,7 +262,8 @@ FocusScope {
     }
 
     function submitAddDevice() {
-        if (KanadeController.busy || page.requestPending) {
+        if (!page.authenticated || page.section !== KanadeDevices.AddDevice ||
+                KanadeController.busy || page.requestPending) {
             return
         }
 
@@ -290,9 +305,11 @@ FocusScope {
     function focusFirstControl() {
         if (!supported)
             return
-        if (authenticated)
-            (section === 0 ? accountTab : devicesTab).forceActiveFocus(Qt.TabFocusReason)
-        else
+        if (authenticated) {
+            const tab = section === KanadeDevices.AddDevice ? addDeviceTab
+                      : section === KanadeDevices.DeviceList ? deviceListTab : accountTab
+            tab.forceActiveFocus(Qt.TabFocusReason)
+        } else
             urlField.forceActiveFocus(Qt.TabFocusReason)
     }
 
@@ -454,31 +471,54 @@ FocusScope {
                 HardButton {
                     id: accountTab
                     objectName: "kanadeAccountTab"
+                    Layout.columnSpan: sidebar.columns
                     Layout.fillWidth: true
                     Layout.minimumWidth: 0
                     text: qsTr("Account overview")
-                    primary: page.section === 0
-                    Accessible.selected: page.section === 0
-                    onClicked: page.selectSection(0)
+                    primary: page.section === KanadeDevices.Account
+                    Accessible.selected: primary
+                    onClicked: page.selectSection(KanadeDevices.Account)
                     Keys.onReturnPressed: clicked()
                     Keys.onEnterPressed: clicked()
-                    Keys.onRightPressed: if (devicesTab.enabled) devicesTab.forceActiveFocus(Qt.TabFocusReason)
+                    Keys.onRightPressed: if (addDeviceTab.enabled) addDeviceTab.forceActiveFocus(Qt.TabFocusReason)
                     Keys.onDownPressed: nextItemInFocusChain(true).forceActiveFocus(Qt.TabFocusReason)
                 }
                 HardButton {
-                    id: devicesTab
-                    objectName: "kanadeDevicesTab"
+                    id: addDeviceTab
+                    objectName: "kanadeAddDeviceTab"
                     Layout.fillWidth: true
                     Layout.minimumWidth: 0
-                    text: qsTr("Devices")
-                    enabled: page.authenticated
-                    primary: page.section === 1
-                    Accessible.selected: page.section === 1
-                    onClicked: page.selectSection(1)
+                    text: qsTr("Add device")
+                    enabled: page.supported && page.authenticated
+                    primary: page.section === KanadeDevices.AddDevice
+                    Accessible.selected: primary
+                    onClicked: page.selectSection(KanadeDevices.AddDevice)
                     Keys.onReturnPressed: clicked()
                     Keys.onEnterPressed: clicked()
                     Keys.onLeftPressed: accountTab.forceActiveFocus(Qt.TabFocusReason)
                     Keys.onUpPressed: accountTab.forceActiveFocus(Qt.TabFocusReason)
+                    Keys.onRightPressed: deviceListTab.forceActiveFocus(Qt.TabFocusReason)
+                    Keys.onDownPressed: {
+                        if (sectionLayout.compact && page.section === KanadeDevices.AddDevice && codeField.enabled)
+                            codeField.forceActiveFocus(Qt.TabFocusReason)
+                        else
+                            deviceListTab.forceActiveFocus(Qt.TabFocusReason)
+                    }
+                }
+                HardButton {
+                    id: deviceListTab
+                    objectName: "kanadeDeviceListTab"
+                    Layout.fillWidth: true
+                    Layout.minimumWidth: 0
+                    text: qsTr("Device list")
+                    enabled: page.supported && page.authenticated
+                    primary: page.section === KanadeDevices.DeviceList
+                    Accessible.selected: primary
+                    onClicked: page.selectSection(KanadeDevices.DeviceList)
+                    Keys.onReturnPressed: clicked()
+                    Keys.onEnterPressed: clicked()
+                    Keys.onLeftPressed: addDeviceTab.forceActiveFocus(Qt.TabFocusReason)
+                    Keys.onUpPressed: (sectionLayout.compact ? accountTab : addDeviceTab).forceActiveFocus(Qt.TabFocusReason)
                     Keys.onDownPressed: nextItemInFocusChain(true).forceActiveFocus(Qt.TabFocusReason)
                 }
             }
@@ -526,10 +566,10 @@ FocusScope {
                 // 含控制面时，把「服务帐号」「在线授权」「能不能串流」三件事分开摆，
                 // 并且永远把结论落在「数据面到底通没通」上，不留给用户猜。
                 SettingsCard {
-                    visible: page.section === 0
+                    visible: page.section === KanadeDevices.Account
                     title: qsTr("Account overview")
                     subtitle: page.supported
-                               ? qsTr("Connect from Computers or Devices. Online mode requires a reachable host on the same LAN or a private overlay network; it never switches to a saved local PC.")
+                               ? qsTr("Connect from Computers or Device list. Online mode requires a reachable host on the same LAN or a private overlay network; it never switches to a saved local PC.")
                                 + " " + qsTr("Online sessions do not send microphone audio. Your LAN microphone setting stays unchanged.")
                               : ""
 
@@ -581,7 +621,7 @@ FocusScope {
                             // 免得三处各说各话。局域网列表是另一条路，不是回落 ——
                             // 文案把这两件事分开说。
                         text: KanadeController.onlineSupported || KanadeController.runtimeConfigurationStatus === "configured"
-                                  ? qsTr("Online setup is ready. Connect from Computers or Devices.")
+                                  ? qsTr("Online setup is ready. Connect from Computers or Device list.")
                                   : page.runtimeConfigurationText(KanadeController.runtimeConfigurationStatus)
                             color: Theme.textFaint
                             font.family: Theme.fontSans
@@ -593,7 +633,7 @@ FocusScope {
 
                 SettingsCard {
                     id: accountCard
-                    visible: page.supported && page.section === 0
+                    visible: page.supported && page.section === KanadeDevices.Account
                     title: qsTr("Service account")
                     subtitle: page.authenticated
                               // SettingsCard 的副标题是共享组件里的 Text（没改它），
@@ -786,7 +826,7 @@ FocusScope {
                 }
 
                 SettingsCard {
-                    visible: page.supported && page.authenticated && page.section === 0
+                    visible: page.supported && page.authenticated && page.section === KanadeDevices.Account
                     title: qsTr("Online data folder")
                     Text {
                         width: parent.width
@@ -818,11 +858,12 @@ FocusScope {
 
                 SettingsCard {
                     id: devicesCard
-                    visible: page.supported && page.authenticated && page.section === 1
-                    title: qsTr("Devices")
+                    visible: page.supported && page.authenticated && page.section === KanadeDevices.DeviceList
+                    title: qsTr("Device list")
                     subtitle: qsTr("Devices authorized with this installation. Removing an authorization never changes Sunshine pairing on the host.")
 
                     HardButton {
+                        objectName: "kanadeRefreshDevices"
                         text: qsTr("Refresh devices")
                         enabled: !KanadeController.busy
                         onClicked: KanadeController.refreshDevices()
@@ -831,14 +872,31 @@ FocusScope {
                         Keys.onEnterPressed: clicked()
                     }
 
-                    Text {
+                    Column {
                         width: parent.width
                         visible: !KanadeController.devices || KanadeController.devices.length === 0
-                        text: qsTr("No devices added yet. Adding a device works with the device code shown on the host.")
-                        color: Theme.textDim
-                        font.family: Theme.fontSans
-                        font.pointSize: Theme.fontBody
-                        wrapMode: Text.Wrap
+                        spacing: Theme.spaceSm
+
+                        Text {
+                            width: parent.width
+                            text: qsTr("No devices added yet. Use the device code shown on the host to add one.")
+                            color: Theme.textDim
+                            font.family: Theme.fontSans
+                            font.pointSize: Theme.fontBody
+                            wrapMode: Text.Wrap
+                        }
+
+                        HardButton {
+                            objectName: "kanadeEmptyAddDevice"
+                            text: qsTr("Add device")
+                            primary: true
+                            onClicked: {
+                                page.selectSection(KanadeDevices.AddDevice)
+                                addDeviceTab.forceActiveFocus(Qt.TabFocusReason)
+                            }
+                            Keys.onReturnPressed: clicked()
+                            Keys.onEnterPressed: clicked()
+                        }
                     }
 
                     Repeater {
@@ -983,7 +1041,7 @@ FocusScope {
 
                 SettingsCard {
                     id: addDeviceCard
-                    visible: page.supported && page.authenticated && page.section === 1
+                    visible: page.supported && page.authenticated && page.section === KanadeDevices.AddDevice
                     title: qsTr("Add a device")
                     subtitle: qsTr("Use the device code shown by the host. Adding a device creates an authorization only — it does not pair with Sunshine and does not open a stream.")
 
@@ -1001,6 +1059,7 @@ FocusScope {
 
                             SecretField {
                                 id: codeField
+                                objectName: "kanadeDeviceCode"
                                 width: Math.min(parent.width, 420)
                                 placeholderText: qsTr("Code shown on the host")
                                 enabled: !KanadeController.busy && !page.requestPending
@@ -1073,6 +1132,7 @@ FocusScope {
 
                             SecretField {
                                 id: addPasswordField
+                                objectName: "kanadeAddPassword"
                                 width: Math.min(parent.width, 420)
                                 placeholderText: qsTr("Add password")
                                 enabled: !KanadeController.busy && !page.requestPending
@@ -1148,6 +1208,7 @@ FocusScope {
                                 }
 
                                 HardButton {
+                                    objectName: "kanadeCancelPair"
                                     text: qsTr("Cancel request")
 
                                     Keys.onReturnPressed: clicked()
@@ -1199,7 +1260,10 @@ FocusScope {
         text: qsTr("Remove the authorization for '%1'? The host must share a new device code before it can be added again. Sunshine pairing on the host is not affected.").arg(deviceName)
         standardButtons: Dialog.Ok | Dialog.Cancel
 
-        onAccepted: KanadeController.removeGrant(grantId)
+        onAccepted: {
+            if (page.authenticated && page.section === KanadeDevices.DeviceList && grantId !== "")
+                KanadeController.removeGrant(grantId)
+        }
 
         onClosed: {
             grantId = ""

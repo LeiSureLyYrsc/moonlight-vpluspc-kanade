@@ -33,6 +33,7 @@ TestCase {
     Component { id: management; Gui.KanadeDevices {} }
 
     function init() {
+        window.width = 1050
         KanadeController.reset()
     }
 
@@ -57,7 +58,7 @@ TestCase {
         const source = stackView.push(component, {}, StackView.Immediate)
         if (component === management) {
             verify(!findChild(source, trigger).visible)
-            mouseClick(control(source, "kanadeDevicesTab"))
+            mouseClick(control(source, "kanadeDeviceListTab"))
         }
         mouseClick(control(source, trigger))
         tryCompare(connection, "opened", true)
@@ -122,7 +123,7 @@ TestCase {
         window.width = 600
         const source = stackView.push(management, {}, StackView.Immediate)
         KanadeController.blocker = "transport_unavailable"
-        mouseClick(control(source, "kanadeDevicesTab"))
+        mouseClick(control(source, "kanadeDeviceListTab"))
         const connect = control(source, "managedDeviceConnect")
         mouseClick(connect)
         tryCompare(connection, "opened", true)
@@ -136,6 +137,59 @@ TestCase {
         window.width = 1050
     }
 
+    function test_management_routes_and_account_scoped_inputs_data() {
+        return [{ tag: "wide", width: 1050 }, { tag: "compact", width: 600 }]
+    }
+
+    function test_management_routes_and_account_scoped_inputs(data) {
+        window.width = data.width
+        KanadeController.devices = []
+        const source = stackView.push(management, {}, StackView.Immediate)
+        const account = control(source, "kanadeAccountTab")
+        const add = control(source, "kanadeAddDeviceTab")
+        const list = control(source, "kanadeDeviceListTab")
+        const code = findChild(source, "kanadeDeviceCode")
+        const password = findChild(source, "kanadeAddPassword")
+        const refresh = findChild(source, "kanadeRefreshDevices")
+        verify(account.primary)
+        verify(!code.visible && !refresh.visible)
+
+        mouseClick(list)
+        verify(list.primary && !code.visible)
+        const refreshCount = KanadeController.refreshCount
+        mouseClick(control(source, refresh.objectName))
+        compare(KanadeController.refreshCount, refreshCount + 1)
+        mouseClick(control(source, "kanadeEmptyAddDevice"))
+        verify(add.primary && !refresh.visible)
+        verify(control(source, code.objectName).enabled)
+        code.text = "device-code"
+        password.text = "one-time-secret"
+        mouseClick(list)
+        compare(code.text, "")
+        compare(password.text, "")
+
+        KanadeController.pairState = "pending"
+        mouseClick(add)
+        verify(!code.enabled)
+        tryVerify(function() { return findChild(source, "kanadeCancelPair").visible })
+        mouseClick(list)
+        verify(!findChild(source, "kanadeCancelPair").visible)
+        compare(KanadeController.pairState, "pending")
+
+        mouseClick(add)
+        KanadeController.pairState = ""
+        code.text = "another-code"
+        password.text = "another-secret"
+        KanadeController.origin = "https://another.example"
+        compare(code.text, "")
+        compare(password.text, "")
+        code.text = "signed-out-code"
+        KanadeController.authenticated = false
+        verify(account.primary && !code.visible && !refresh.visible)
+        verify(!add.enabled && !list.enabled)
+        compare(code.text, "")
+    }
+
     function test_automatic_bootstrap_requires_https_in_both_entries_data() {
         return [{ tag: "home", home: true }, { tag: "devices", home: false }]
     }
@@ -144,7 +198,7 @@ TestCase {
         KanadeController.blocker = "transport_bootstrap_https_required"
         const source = stackView.push(data.home ? home : management, {}, StackView.Immediate)
         if (!data.home)
-            mouseClick(control(source, "kanadeDevicesTab"))
+            mouseClick(control(source, "kanadeDeviceListTab"))
         mouseClick(control(source, data.home ? "homeOnlineConnect" : "managedDeviceConnect"))
         tryCompare(connection, "opened", true)
         verify(control(connection.contentItem, "kanadeConnectionStatus").text.indexOf("HTTPS Kanade") !== -1)
@@ -162,7 +216,7 @@ TestCase {
     function test_transport_failures(data) {
         const source = stackView.push(data.home ? home : management, {}, StackView.Immediate)
         if (!data.home)
-            mouseClick(control(source, "kanadeDevicesTab"))
+            mouseClick(control(source, "kanadeDeviceListTab"))
         mouseClick(control(source, data.home ? "homeOnlineConnect" : "managedDeviceConnect"))
         tryCompare(connection, "opened", true)
         KanadeController.failOnline(data.code)
