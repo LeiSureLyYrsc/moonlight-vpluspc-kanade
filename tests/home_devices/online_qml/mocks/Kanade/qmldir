@@ -1,0 +1,2 @@
+module Kanade
+singleton KanadeController 1.0 KanadeController.qml

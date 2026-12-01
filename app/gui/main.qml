@@ -10,6 +10,7 @@ import SystemProperties 1.0
 import SdlGamepadKeyNavigation 1.0
 import WindowPlacement 1.0
 import WindowsWindowChrome 1.0
+import Kanade 1.0
 
 import "theme"
 import "Brand.js" as Brand
@@ -47,6 +48,13 @@ ApplicationWindow {
     property bool clearOnBack: false
 
     id: window
+    readonly property alias onlineConnection: onlineConnectionDialog
+
+    KanadeConnectionDialog {
+        id: onlineConnectionDialog
+        controller: KanadeController
+        navigationStack: stackView
+    }
     // macOS 原生标题栏会居中显示窗口标题，和工具栏面包屑里的字标叠成双标题；
     // 清空原生标题，让工具栏做唯一的品牌位。Windows/Linux 无此问题。
     title: SystemProperties.isDarwin ? "" : Qt.application.displayName
@@ -206,6 +214,8 @@ ApplicationWindow {
     }
 
     function goBack() {
+        if (onlineConnection.streaming)
+            return // The native session owns its loading/streaming lifecycle.
         if (clearOnBack) {
             // Pop all items except the first one
             stackView.pop(null)

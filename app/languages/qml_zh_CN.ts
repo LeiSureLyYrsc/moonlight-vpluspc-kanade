@@ -4147,6 +4147,26 @@
 <context>
     <name>KanadeDevices</name>
     <message>
+        <source>Connect from Computers or Devices. Online mode requires a reachable host on the same LAN or a private overlay network; it never switches to a saved local PC.</source>
+        <translation>可从计算机列表或设备列表连接。在线模式要求主机在同一局域网或可达的私有虚拟网络上，不会改为连接已保存的本地电脑。</translation>
+    </message>
+    <message>
+        <source>Account overview</source>
+        <translation>账号概览</translation>
+    </message>
+    <message>
+        <source>Online data folder</source>
+        <translation>在线数据目录</translation>
+    </message>
+    <message>
+        <source>Online setup is ready. Connect from Computers or Devices.</source>
+        <translation>在线配置已就绪。可从计算机列表或设备列表连接。</translation>
+    </message>
+    <message>
+        <source>Online setup is not available. Check this Moonlight installation or ask your administrator for help.</source>
+        <translation>在线配置不可用。请检查 Moonlight 安装，或联系管理员。</translation>
+    </message>
+    <message>
         <source>No session reported</source>
         <translation>服务未报告会话</translation>
     </message>
@@ -4639,12 +4659,12 @@
 
 %1
 
-Someone on the network could intercept your password and session token. Use HTTPS if possible.</source>
+Someone on the network could intercept your authorization or session token. Use HTTPS if possible.</source>
         <translation>要通过未加密的 HTTP 登录吗？
 
 %1
 
-网络中的其他人可能会截获你的密码和会话令牌。请尽量使用 HTTPS。</translation>
+网络中的其他人可能会截获你的授权或会话令牌。请尽量使用 HTTPS。</translation>
     </message>
     <message>
         <source>Login</source>
@@ -4885,6 +4905,176 @@ Someone on the network could intercept your password and session token. Use HTTP
     <message>
         <source>Forget this installation? This PC&apos;s identity for the service is removed and you are signed out. Authorizations granted to this installation stop working here. Nothing is revoked on the service itself.</source>
         <translation>忘记此安装？将移除此电脑在该服务上的身份，并退出登录。授予此安装的授权将在此处失效。服务端本身不会撤销任何内容。</translation>
+    </message>
+</context>
+<context>
+    <name>KanadeConnectionDialog</name>
+    <message>
+        <source>Automatic online connections require an HTTPS Kanade address. Sign in again using HTTPS; a private network alone does not replace HTTPS.</source>
+        <translation>自动在线连接需要 HTTPS 格式的 Kanade 地址。请使用 HTTPS 重新登录；仅使用私有网络不能代替 HTTPS。</translation>
+    </message>
+    <message>
+        <source>Unnamed host</source>
+        <translation>未命名主机</translation>
+    </message>
+    <message>
+        <source>Could not open the stream. Try the app again.</source>
+        <translation>无法打开串流，请重试启动该应用。</translation>
+    </message>
+    <message>
+        <source>Online setup is missing. Check the online data folder in Account overview, or ask your administrator to set up this installation.</source>
+        <translation>在线配置缺失。请在账号概览中检查在线数据目录，或联系管理员配置此安装。</translation>
+    </message>
+    <message>
+        <source>Online setup could not be verified. Ask your administrator to check this installation.</source>
+        <translation>无法验证在线配置。请联系管理员检查此安装。</translation>
+    </message>
+    <message>
+        <source>The online transport is missing. Repair this Moonlight installation and try again.</source>
+        <translation>缺少在线传输组件。请修复 Moonlight 安装后重试。</translation>
+    </message>
+    <message>
+        <source>The online transport could not be verified. Repair this Moonlight installation and try again.</source>
+        <translation>无法验证在线传输组件。请修复 Moonlight 安装后重试。</translation>
+    </message>
+    <message>
+        <source>Sign in to the account used to set up online mode on this PC.</source>
+        <translation>请使用在这台电脑上配置在线模式的账号登录。</translation>
+    </message>
+    <message>
+        <source>Sign in to the service address configured for this installation.</source>
+        <translation>请登录此安装所配置的服务地址。</translation>
+    </message>
+    <message>
+        <source>Sign in again and explicitly confirm this exact HTTP address before connecting.</source>
+        <translation>请重新登录，并在连接前确认使用这个 HTTP 地址。</translation>
+    </message>
+    <message>
+        <source>This device does not match the online setup. Refresh Devices or ask your administrator to check the host setup.</source>
+        <translation>此设备与在线配置不匹配。请刷新设备列表，或联系管理员检查主机配置。</translation>
+    </message>
+    <message>
+        <source>An online session is still running or closing. Wait and try again.</source>
+        <translation>已有在线会话正在运行或结束。请稍后重试。</translation>
+    </message>
+    <message>
+        <source>This installation does not support the online connection. Check Account overview for setup details.</source>
+        <translation>此安装不支持在线连接。请在账号概览中查看配置详情。</translation>
+    </message>
+    <message>
+        <source>Sunshine did not publish its online address in time. Check that Sunshine and online mode are running on the host, then try again.</source>
+        <translation>Sunshine 未能及时发布在线地址。请确认主机上的 Sunshine 和在线模式正在运行，然后重试。</translation>
+    </message>
+    <message>
+        <source>Moonlight could not verify the host’s online address. Update Moonlight and Sunshine, then try again.</source>
+        <translation>Moonlight 无法验证主机的在线地址。请更新 Moonlight 和 Sunshine 后重试。</translation>
+    </message>
+    <message>
+        <source>Moonlight could not find a route to the host. Put both devices on the same LAN or on a reachable private overlay network, then try again.</source>
+        <translation>Moonlight 找不到到达主机的路由。请让两台设备加入同一局域网，或加入彼此可达的私有虚拟网络，然后重试。</translation>
+    </message>
+    <message>
+        <source>Access to this device was removed. Ask the host for a new device code.</source>
+        <translation>此设备的授权已被移除。请向主机索要新的设备码。</translation>
+    </message>
+    <message>
+        <source>The host did not answer in time. Check that Sunshine and its online mode are running.</source>
+        <translation>主机未及时响应。请确认 Sunshine 和在线模式正在运行。</translation>
+    </message>
+    <message>
+        <source>The online session expired. Try connecting again.</source>
+        <translation>在线会话已过期。请重新连接。</translation>
+    </message>
+    <message>
+        <source>The online path could not start. Check the online setup on both PCs and try again.</source>
+        <translation>无法开启在线链路。请检查两台电脑的在线配置后重试。</translation>
+    </message>
+    <message>
+        <source>Ending the online session…</source>
+        <translation>正在结束在线会话…</translation>
+    </message>
+    <message>
+        <source>The online session ended. Check that the host is online and try again.</source>
+        <translation>在线会话已结束。请检查主机是否在线后重试。</translation>
+    </message>
+    <message>
+        <source>Enter this one-time PIN in Sunshine on the host to finish pairing.</source>
+        <translation>请在主机的 Sunshine 中输入这个一次性 PIN，完成配对。</translation>
+    </message>
+    <message>
+        <source>Sunshine rejected the PIN. Try pairing again.</source>
+        <translation>Sunshine 拒绝了 PIN。请重试配对。</translation>
+    </message>
+    <message>
+        <source>The host version is missing from online setup. Ask your administrator to check it.</source>
+        <translation>在线配置中缺少主机版本。请联系管理员检查配置。</translation>
+    </message>
+    <message>
+        <source>Could not load the host’s apps. Try again.</source>
+        <translation>无法加载主机的应用。请重试。</translation>
+    </message>
+    <message>
+        <source>Could not pair with Sunshine. Check the host and try again.</source>
+        <translation>无法与 Sunshine 配对。请检查主机后重试。</translation>
+    </message>
+    <message>
+        <source>Sunshine could not be reached over this online path. Close and reconnect.</source>
+        <translation>无法通过在线链路访问 Sunshine。请关闭对话框并重新连接。</translation>
+    </message>
+    <message>
+        <source>Choose an app to start streaming.</source>
+        <translation>请选择要串流的应用。</translation>
+    </message>
+    <message>
+        <source>Sunshine returned no apps. Add an app on the host and try again.</source>
+        <translation>Sunshine 未返回任何应用。请在主机上添加应用后重试。</translation>
+    </message>
+    <message>
+        <source>Loading apps from Sunshine…</source>
+        <translation>正在加载 Sunshine 应用…</translation>
+    </message>
+    <message>
+        <source>Checking Sunshine pairing…</source>
+        <translation>正在检查 Sunshine 配对…</translation>
+    </message>
+    <message>
+        <source>Waiting for the host…</source>
+        <translation>正在等待主机响应…</translation>
+    </message>
+    <message>
+        <source>Opening the online path…</source>
+        <translation>正在建立在线链路…</translation>
+    </message>
+    <message>
+        <source>Requesting an online session…</source>
+        <translation>正在请求在线会话…</translation>
+    </message>
+    <message>
+        <source>ONLINE CONNECTION</source>
+        <translation>在线连接</translation>
+    </message>
+    <message>
+        <source>Unnamed app</source>
+        <translation>未命名应用</translation>
+    </message>
+    <message>
+        <source>Try again</source>
+        <translation>重试</translation>
+    </message>
+    <message>
+        <source>Cancel</source>
+        <translation>取消</translation>
+    </message>
+    <message>
+        <source>Close</source>
+        <translation>关闭</translation>
+    </message>
+</context>
+<context>
+    <name>KanadeConnectButton</name>
+    <message>
+        <source>Connect</source>
+        <translation>连接</translation>
     </message>
 </context>
 </TS>

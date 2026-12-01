@@ -11,6 +11,7 @@ public:
     static QString getBoxArtCacheDir();
     static QString getQmlCacheDir();
     static QString getPortableRootDir();
+    static QString getUserDataDir();
 
     static QByteArray readDataFile(QString fileName);
     static void writeCacheFile(QString fileName, QByteArray data);
@@ -29,4 +30,5 @@ private:
     static QString s_BoxArtCacheDir;
     static QString s_QmlCacheDir;
     static QString s_PortableRootDir;
+    static QString s_UserDataDir;
 };

@@ -58,6 +58,9 @@ win32 {
     }
 
     contains(QT_ARCH, x86_64) {
+        # Verified private REM-2 transport artifact (no sidecar in public builds).
+        KANADE_PRODUCT_SIDECAR_SHA256 = a73e4b14137c2102545b0dec2d05809a66c8499dd6d514a54dfcdf8a0a998c77
+        DEFINES += KANADE_PRODUCT_SIDECAR_SHA256=$$KANADE_PRODUCT_SIDECAR_SHA256
         LIBS += -L$$PWD/../libs/windows/lib/x64
         INCLUDEPATH += $$PWD/../libs/windows/include/x64 $$PWD/../libs/windows/include/x64/SDL2
     }
@@ -67,7 +70,7 @@ win32 {
     }
 
     INCLUDEPATH += $$PWD/../libs/windows/include
-    LIBS += ws2_32.lib winmm.lib dxva2.lib ole32.lib uuid.lib gdi32.lib user32.lib d3d9.lib dwmapi.lib dbghelp.lib advapi32.lib crypt32.lib
+    LIBS += ws2_32.lib winmm.lib dxva2.lib ole32.lib uuid.lib gdi32.lib user32.lib d3d9.lib dwmapi.lib dbghelp.lib advapi32.lib crypt32.lib iphlpapi.lib
 }
 macx:!disable-prebuilts {
     !exists($$PWD/../libs/mac) {
@@ -326,6 +329,7 @@ HEADERS += \
     backend/kanade/kanadehttptransport.h \
     backend/kanade/kanadeidentity.h \
     backend/kanade/kanaderuntime.h \
+    backend/kanade/producttransport.h \
     backend/kanade/kanadesession.h \
     backend/kanade/kanadesidecar.h \
     backend/kanade/managedendpoint.h \

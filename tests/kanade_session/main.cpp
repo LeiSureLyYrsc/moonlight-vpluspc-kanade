@@ -376,6 +376,52 @@ private slots:
         QCOMPARE(h.session.leaseRemainingMs(), qint64(0));
     }
 
+    void discoveredPeerIsPinnedFromFreshOffer()
+    {
+        Harness h;
+        auto target = h.session.expectedTarget();
+        target.hostInstallationId.clear();
+        target.hostKeyVersion = 0;
+        target.discoverHostIdentity = true;
+        QVERIFY(h.session.setExpectedTarget(target));
+        h.session.start(kGrantA);
+        SnapshotFields fresh{ kGrantA, kHostId, kOtherHostInst, 9, 3 };
+        h.transport.deliver(1, httpReply(201, offeredBody(kServerTime, kServerTime - 3, fresh)));
+        QCOMPARE(h.session.lockedTarget().hostInstallationId, kOtherHostInst);
+        QCOMPARE(h.session.lockedTarget().hostKeyVersion, 9);
+        QVERIFY(!h.session.lockedTarget().discoverHostIdentity);
+
+        // The accept/read cannot change either part of the newly pinned peer.
+        fresh.hostKeyVersion = 10;
+        h.transport.deliver(2, httpReply(200, activeBody(kServerTime, kServerTime + 90,
+                                                         kServerTime - 3, fresh)));
+        QCOMPARE(int(h.session.state()), int(Kanade::KanadeSession::State::Failed));
+        QCOMPARE(h.authorizedCount, qint64(0));
+    }
+
+    void plaintextRequiresProvisionedPeer()
+    {
+        using Session = Kanade::KanadeSession;
+        const QUrl origin(QStringLiteral("http://kanade.example:8080"));
+        Harness automatic;
+        QVERIFY(automatic.session.setServerOrigin(origin));
+        auto target = automatic.session.expectedTarget();
+        target.hostInstallationId.clear();
+        target.hostKeyVersion = 0;
+        target.discoverHostIdentity = true;
+        QVERIFY(automatic.session.setExpectedTarget(target));
+        automatic.session.start(kGrantA);
+        QVERIFY(automatic.transport.requests.isEmpty());
+
+        // A provisioned peer keeps its independent key pin. HTTP consent is
+        // checked by the controller before reaching this state machine.
+        Harness provisioned;
+        QVERIFY(provisioned.session.setServerOrigin(origin));
+        provisioned.session.start(kGrantA);
+        provisioned.transport.deliver(1, httpReply(201, offeredBody(kServerTime, kServerTime - 3)));
+        QCOMPARE(int(provisioned.session.state()), int(Session::State::Offering));
+    }
+
     void responsesForAnotherHostOrKeyVersionFailClosed()
     {
         struct Case {

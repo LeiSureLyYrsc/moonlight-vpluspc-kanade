@@ -42,6 +42,7 @@
 #include <QRandomGenerator>
 #include <QString>
 #include <QStringList>
+#include <QTemporaryDir>
 #include <QUrl>
 
 #include <atomic>
@@ -365,6 +366,7 @@ private slots:
     void intermediateJunctionIsRejected();
     void pinnedRootBlocksRename();
     void rootOnSystemVolumeIsRejected();
+    void applicationDataIdentityRoundTrip();
     void concurrentSavesNeverCorrupt();
     void concurrentSaveAndLoad();
     void concurrentForgetAndSave();
@@ -989,6 +991,21 @@ void KanadeIdentityWin32Test::pinnedRootBlocksRename()
     // is what blocked it), so a stale handle cannot wedge the directory.
     QVERIFY(QDir().rename(root, moved));
     QVERIFY(QFileInfo::exists(moved));
+}
+
+void KanadeIdentityWin32Test::applicationDataIdentityRoundTrip()
+{
+    QTemporaryDir parent;
+    QVERIFY(parent.isValid());
+    const QString root = QDir(parent.path()).filePath(QStringLiteral("kanade-identity"));
+    Kanade::IdentityStore product(root, Kanade::IdentityStore::RootPolicy::ApplicationData);
+    const auto identity = enrolled();
+    QVERIFY(product.save(serviceOrigin(), kUserId, identity));
+    QVERIFY(Kanade::IdentityTestHooks::aclIsPrivate(root, true));
+    Kanade::InstallationIdentity restored;
+    QVERIFY(product.load(serviceOrigin(), kUserId, restored));
+    QCOMPARE(restored.publicKey, identity.publicKey);
+    QVERIFY(product.forget(serviceOrigin(), kUserId));
 }
 
 void KanadeIdentityWin32Test::rootOnSystemVolumeIsRejected()

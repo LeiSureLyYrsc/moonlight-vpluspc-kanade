@@ -213,6 +213,7 @@ public:
         QString hostInstallationId;   // canonical UUID4
         int hostKeyVersion = 0;       // >= 1
         int clientKeyVersion = 0;     // >= 1
+        bool discoverHostIdentity = false; // pin from the successful fresh offer only
     };
 
     explicit KanadeSession(KanadeHttpTransport* transport, QObject* parent = nullptr);
@@ -222,8 +223,8 @@ public:
     // in flight (Creating/Diagnosing/Offering/Active/Closing).  They are safe
     // to call again only from Idle/Closed/Failed before the next start().
 
-    // Accepts only a canonical HTTPS origin ("https://host[:port]", see
-    // managedendpoint.h) and stores its normalized form.
+    // Accepts a canonical HTTP(S) origin and stores its normalized form.
+    // Callers enforce exact HTTP consent; discovery additionally requires TLS.
     bool setServerOrigin(const QUrl& origin);
     bool setInstallationId(const QString& installationId); // canonical UUID4
     bool setAccessToken(const QString& token);             // memory-only
@@ -247,6 +248,7 @@ public:
     State state() const { return m_state; }
     StopReason stopReason() const { return m_stopReason; }
     QString sessionId() const { return m_sessionId; }
+    ExpectedTarget lockedTarget() const { return m_lockedTarget; }
     QString grantId() const { return m_grantId; }
     QString origin() const { return m_origin; }
     QString installationId() const { return m_installationId; }
@@ -448,6 +450,7 @@ private:
     QString m_installationId;
     QString m_accessToken; // memory-only
     ExpectedTarget m_target;
+    ExpectedTarget m_lockedTarget;
 
     Timing m_timing;
     std::function<qint64()> m_monotonicFn;

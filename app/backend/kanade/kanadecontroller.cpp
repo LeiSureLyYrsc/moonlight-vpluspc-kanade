@@ -1,3 +1,4 @@
+#include "producttransport.h"
 #include "kanadecontroller.h"
 #include "kanadeapi.h"
 
@@ -5,9 +6,11 @@
 #include <QDesktopServices>
 #include <QCoreApplication>
 #include <QDir>
+#include <QFile>
 #include <QFileInfo>
 #include <QSettings>
-#include <QStandardPaths>
+#include <QLockFile>
+#include <QSaveFile>
 #include <QSysInfo>
 #include <QUrlQuery>
 #include <algorithm>
@@ -174,7 +177,7 @@ bool isCanonicalUuidString(const QString& value)
 // Construction / teardown
 // ---------------------------------------------------------------------------
 
-KanadeController::KanadeController(QString approvedRoot, QObject* parent)
+KanadeController::KanadeController(QString approvedRoot, QObject* parent, bool applicationData)
     : QObject(parent)
     , m_approvedRoot(std::move(approvedRoot))
 {
@@ -214,7 +217,9 @@ KanadeController::KanadeController(QString approvedRoot, QObject* parent)
     m_identityPool.setExpiryTimeout(-1);
 
     m_store = std::make_shared<Kanade::IdentityStore>(
-        m_supported ? identityRoot() : QString());
+        m_supported ? identityRoot() : QString(),
+        applicationData ? Kanade::IdentityStore::RootPolicy::ApplicationData
+                        : Kanade::IdentityStore::RootPolicy::ValidationVolume);
 }
 
 KanadeController::~KanadeController()
@@ -241,10 +246,7 @@ QString KanadeController::identityRoot() const
 {
     if (!m_approvedRoot.isEmpty())
         return m_approvedRoot;
-    // Approved D-drive tree for this workspace build (plan 3.4: "path limited
-    // to the approved D-drive tree"; no C-drive staging, no roaming).
-    // Product packaging must pass its own approved root to the constructor.
-    return QStringLiteral("D:/Github/RemoteAPP/.cache/kanade-moonlight-qt/identity");
+    return {};
 }
 
 QString KanadeController::originString(const QUrl& origin)
@@ -1646,6 +1648,16 @@ bool KanadeController::configureManagedRuntimeForTesting(const Kanade::ManagedRu
 namespace {
 const auto kRuntimeDirectorySetting = QStringLiteral("kanade/runtimeDirectory");
 
+bool saveRuntimeSelection(const QString& path, const QString& directory)
+{
+    QSaveFile file(path);
+    const QByteArray bytes = QJsonDocument(QJsonObject{
+        {QStringLiteral("schema_version"), 1},
+        {QStringLiteral("runtime_directory"), directory}
+    }).toJson(QJsonDocument::Compact);
+    return file.open(QIODevice::WriteOnly) && file.write(bytes) == bytes.size() && file.commit();
+}
+
 bool isDriveDirectory(const QString& path)
 {
     return path.size() >= 3 && ((path.at(0) >= QLatin1Char('A') && path.at(0) <= QLatin1Char('Z'))
@@ -1669,21 +1681,41 @@ QString runtimeStatusForError(Kanade::ManagedRuntimeError error)
 }
 }
 
-void KanadeController::initializeRuntimeDirectory(const QString& portableRoot, const QString& labConfig)
+void KanadeController::initializeRuntimeDirectory(const QString& userDataRoot, const QString& labConfig)
 {
+    QString directory = QDir::fromNativeSeparators(QSettings().value(kRuntimeDirectorySetting,
+                                                                    userDataRoot).toString());
+    if (!userDataRoot.isEmpty() && QDir().mkpath(userDataRoot)) {
+        m_stateFile = QDir(userDataRoot).filePath(QStringLiteral("kanade-state.json"));
+        QLockFile lock(m_stateFile + QStringLiteral(".lock"));
+        QFile file(m_stateFile);
+        const QFileInfo state(m_stateFile);
+        if (!state.isSymLink() && state.isFile() && file.open(QIODevice::ReadOnly) && file.size() <= 16384) {
+            const auto json = QJsonDocument::fromJson(file.read(16384)).object();
+            const QString stored = json.value(QStringLiteral("runtime_directory")).toString();
+            if (json.value(QStringLiteral("schema_version")).toInt() == 1 && isDriveDirectory(stored)) {
+                directory = stored;
+            }
+        } else if (lock.tryLock(0) && !QFileInfo::exists(m_stateFile) && !QFileInfo(m_stateFile).isSymLink()) {
+            saveRuntimeSelection(m_stateFile, directory);
+        }
+    }
     if (!Kanade::managedPortPolicyAvailable()) {
         return;
     }
     if (!labConfig.isEmpty()) {
         m_labRuntimeOverride = true;
         m_runtimeDirectory = QFileInfo(labConfig).absolutePath();
-        reloadRuntimeDirectory(QStringLiteral("D:/Github/RemoteAPP/.cache/kanade-rem2"), labConfig);
+        // Backward compatibility for older lab manifests whose executable is
+        // in a sibling directory of this specific explicit validation tree.
+        const QString legacyRoot = QStringLiteral("D:/Github/RemoteAPP/.cache/kanade-rem2");
+        const QString labRoot = m_runtimeDirectory.startsWith(legacyRoot + QLatin1Char('/'), Qt::CaseInsensitive)
+            ? legacyRoot : m_runtimeDirectory;
+        reloadRuntimeDirectory(labRoot, labConfig);
         return;
     }
 
-    const QString userData = QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation);
-    m_runtimeDirectory = QDir::fromNativeSeparators(QSettings().value(kRuntimeDirectorySetting,
-                                      portableRoot.isEmpty() ? userData : portableRoot).toString());
+    m_runtimeDirectory = directory;
     reloadRuntimeDirectory();
 }
 
@@ -1706,10 +1738,11 @@ bool KanadeController::selectRuntimeDirectory(const QUrl& directory)
     if (!isDriveDirectory(path) || !QFileInfo(path).isDir()) {
         return false;
     }
-    QSettings settings;
-    settings.setValue(kRuntimeDirectorySetting, path);
-    settings.sync();
-    if (settings.status() != QSettings::NoError) {
+    if (m_stateFile.isEmpty() || QFileInfo(m_stateFile).isSymLink()) {
+        return false;
+    }
+    QLockFile lock(m_stateFile + QStringLiteral(".lock"));
+    if (!lock.tryLock(0) || !saveRuntimeSelection(m_stateFile, path)) {
         return false;
     }
     m_runtimeDirectory = path;
@@ -1731,7 +1764,12 @@ void KanadeController::reloadRuntimeDirectory(const QString& labRoot, const QStr
                                           QCoreApplication::applicationDirPath(), m_runtime, validation);
     }
     m_runtimeConfigurationStatus = m_runtimeConfigured ? QStringLiteral("configured")
-                                                       : runtimeStatusForError(validation.error);
+                                                        : runtimeStatusForError(validation.error);
+    if (!m_runtimeConfigured && productRuntimeAvailable()) {
+        const QString executable = QDir(QCoreApplication::applicationDirPath()).filePath(QStringLiteral("kanade-sidecar.exe"));
+        m_runtimeConfigurationStatus = QFileInfo(executable).isFile() ? QStringLiteral("configured")
+                                                                     : QStringLiteral("sidecar_missing");
+    }
     Q_EMIT onlineChanged();
 }
 
@@ -1749,9 +1787,16 @@ bool KanadeController::onlineSupported() const
 #ifdef KANADE_CONTROL_PLANE_TEST_ONLY
     return false;
 #else
-    return Kanade::managedPortPolicyAvailable() && m_runtimeConfigured && m_supported &&
+    return Kanade::managedPortPolicyAvailable() && (m_runtimeConfigured || productRuntimeAvailable()) && m_supported &&
         m_authenticated && !m_installationId.isEmpty();
 #endif
+}
+
+bool KanadeController::productRuntimeAvailable() const
+{
+    const QFileInfo manifest(QDir(m_runtimeDirectory).filePath(QStringLiteral("kanade-runtime.json")));
+    return !m_labRuntimeOverride && !Kanade::productSidecarDigest().isEmpty() &&
+        !m_runtimeDirectory.isEmpty() && !manifest.exists() && !manifest.isSymLink();
 }
 
 QString KanadeController::onlineState() const
@@ -1815,7 +1860,7 @@ bool KanadeController::selectedRowMatchesRuntime(const QString& grantId,
     if (!isCanonicalUuidString(grantId) || !isCanonicalUuidString(hostId)) {
         return false;
     }
-    if (!m_runtimeConfigured || hostId != m_runtime.hostId) {
+    if (m_runtimeConfigured && hostId != m_runtime.hostId) {
         return false;
     }
     for (const QVariant& value : m_devices) {
@@ -1823,7 +1868,7 @@ bool KanadeController::selectedRowMatchesRuntime(const QString& grantId,
         if (row.value(QStringLiteral("grantId")).toString() != grantId) {
             continue;
         }
-        if (row.value(QStringLiteral("hostId")).toString() != m_runtime.hostId) {
+        if (row.value(QStringLiteral("hostId")).toString() != hostId) {
             return false;
         }
         return true;
@@ -1847,17 +1892,28 @@ QString KanadeController::onlineStartBlocker(const QString& grantId, const QStri
     if (!Kanade::managedPortPolicyAvailable()) {
         return QStringLiteral("unsupported");
     }
-    if (!m_runtimeConfigured) {
+    if (!m_runtimeConfigured && !productRuntimeAvailable()) {
         return m_runtimeConfigurationStatus;
     }
-    if (!onlineSupported() || !m_api || m_installationId != m_runtime.clientInstallationId
-        || m_onlineClientKeyVersion != m_runtime.clientKeyVersion || m_onlineSeed.size() != 44) {
+    if (!onlineSupported() || !m_api || m_onlineSeed.size() != 44 || m_onlineClientKeyVersion < 1 ||
+        (m_runtimeConfigured && (m_installationId != m_runtime.clientInstallationId ||
+         m_onlineClientKeyVersion != m_runtime.clientKeyVersion))) {
         return QStringLiteral("identity_unavailable");
     }
-    const auto originBlocker = Kanade::managedOriginBlocker(m_runtime.apiOrigin,
+    const auto originBlocker = Kanade::managedOriginBlocker(
+                                     m_runtimeConfigured ? m_runtime.apiOrigin : originString(m_api->origin()),
                                      originString(m_api->origin()), originString(m_confirmedHttpOrigin));
     if (!originBlocker.isEmpty()) {
         return originBlocker;
+    }
+    if (!m_runtimeConfigured && m_api->origin().scheme() != QStringLiteral("https")) {
+        // Only a provisioned manifest can independently authenticate the
+        // host key over an explicitly consented plaintext control channel.
+        return QStringLiteral("transport_bootstrap_https_required");
+    }
+    if (!m_runtimeConfigured && !QFileInfo(QDir(QCoreApplication::applicationDirPath())
+            .filePath(QStringLiteral("kanade-sidecar.exe"))).isFile()) {
+        return QStringLiteral("sidecar_missing");
     }
     if (!selectedRowMatchesRuntime(grantId, hostId)) {
         return QStringLiteral("peer_key_unavailable");
@@ -1889,42 +1945,29 @@ void KanadeController::startOnlineSessionForGrant(const QString& grantId, const 
         && m_onlineSession->state() != Kanade::KanadeSession::State::Failed) {
         return; // one managed attempt at a time
     }
-    if (!m_runtimeConfigured || !m_supported) {
-        setOnlineErrorCode(QStringLiteral("runtime_unconfigured"));
-        return;
-    }
-    if (!m_authenticated || !m_api || m_installationId.isEmpty()) {
-        setOnlineErrorCode(QStringLiteral("identity_unavailable"));
-        return;
-    }
-    // The pinned client identity must be the one this process authenticated as;
-    // a mismatch means the manifest belongs to another installation.
-    if (m_installationId != m_runtime.clientInstallationId
-        || m_onlineClientKeyVersion != m_runtime.clientKeyVersion) {
-        setOnlineErrorCode(QStringLiteral("identity_unavailable"));
-        return;
-    }
-    if (m_onlineSeed.size() != 44) {
-        setOnlineErrorCode(QStringLiteral("identity_unavailable"));
-        return;
-    }
-    if (!selectedRowMatchesRuntime(grantId, hostId)) {
-        // The row is not this installation's current authorization for the
-        // pinned host; surface it as a protocol/selection failure, never a
-        // silent fallback.
-        setOnlineErrorCode(QStringLiteral("peer_key_unavailable"));
-        return;
-    }
-    // The origin must be the pinned one; a different service is a different
-    // trust scope and can never borrow this manifest.
-    const auto originBlocker = Kanade::managedOriginBlocker(m_runtime.apiOrigin,
-                                     originString(m_api->origin()), originString(m_confirmedHttpOrigin));
-    if (!originBlocker.isEmpty()) {
-        setOnlineErrorCode(originBlocker);
+    const QString blocker = onlineStartBlocker(grantId, hostId);
+    if (!blocker.isEmpty()) {
+        setOnlineErrorCode(blocker);
         return;
     }
 
     teardownOnline(/*remoteBestEffort=*/false, Kanade::KanadeSession::StopReason::None);
+    m_productRun = !m_runtimeConfigured;
+    if (m_productRun) {
+        m_runtime = {};
+        m_runtime.approvedRoot = QCoreApplication::applicationDirPath();
+        m_runtime.sidecarExecutablePath = QDir(m_runtime.approvedRoot).filePath(QStringLiteral("kanade-sidecar.exe"));
+        m_runtime.sidecarExecutableSha256 = Kanade::productSidecarDigest();
+        m_runtime.hostId = hostId;
+        m_runtime.clientInstallationId = m_installationId;
+        m_runtime.clientKeyVersion = m_onlineClientKeyVersion;
+        m_runtime.apiOrigin = originString(m_api->origin());
+        m_runtime.handshakeTimeoutMs = 15000;
+        if (!QFileInfo(m_runtime.sidecarExecutablePath).isFile()) {
+            setOnlineErrorCode(QStringLiteral("sidecar_missing"));
+            return;
+        }
+    }
     setOnlineErrorCode(QString());
     m_onlineReady = false;
     Q_EMIT onlineReadyChanged();
@@ -1970,6 +2013,7 @@ void KanadeController::startOnlineSessionForGrant(const QString& grantId, const 
     target.hostInstallationId = m_runtime.hostInstallationId;
     target.hostKeyVersion = m_runtime.hostKeyVersion;
     target.clientKeyVersion = m_runtime.clientKeyVersion;
+    target.discoverHostIdentity = m_productRun;
     if (!m_onlineSession->setExpectedTarget(target)) {
         failOnline(QStringLiteral("runtime_unconfigured"), Kanade::KanadeSession::StopReason::ProtocolError);
         return;
@@ -1982,13 +2026,18 @@ void KanadeController::startOnlineSessionForGrant(const QString& grantId, const 
     connect(m_onlineSession.get(), &Kanade::KanadeSession::bothParticipantsActivated, this,
             &KanadeController::onOnlineActivationConfirmed);
     connect(m_onlineSession.get(), &Kanade::KanadeSession::stopped, this,
-            [this](Kanade::KanadeSession::StopReason) {
+            [this](Kanade::KanadeSession::StopReason reason) {
                 // Synchronous invalidation before any signal: the typed gate
                 // must already be shut when QML hears about the stop.
                 m_onlineReady = false;
                 m_onlineIpcVerified = false;
                 m_onlineIpcSequence = 0;
                 teardownOnline(/*remoteBestEffort=*/false, Kanade::KanadeSession::StopReason::None);
+                if (m_onlineErrorCode.isEmpty() && reason != Kanade::KanadeSession::StopReason::None &&
+                    reason != Kanade::KanadeSession::StopReason::UserCancelled &&
+                    reason != Kanade::KanadeSession::StopReason::Logout) {
+                    setOnlineErrorCode(stopReasonToken(reason));
+                }
                 pullOnlineState();
                 Q_EMIT onlineReadyChanged();
             });
@@ -1999,7 +2048,6 @@ void KanadeController::startOnlineSessionForGrant(const QString& grantId, const 
             Qt::UniqueConnection);
     m_leaseTimer.start();
 
-    Q_EMIT onlineChanged();
     m_onlineSession->start(grantId);
     pullOnlineState();
 }
@@ -2033,6 +2081,9 @@ void KanadeController::failOnline(const QString& errorCode,
 {
     Q_UNUSED(reason);
     setOnlineErrorCode(errorCode);
+    if (m_onlineSession) {
+        m_onlineSession->cancel();
+    }
     teardownOnline(/*remoteBestEffort=*/false, Kanade::KanadeSession::StopReason::None);
     pullOnlineState();
 }
@@ -2130,14 +2181,15 @@ void KanadeController::bindNativeRun()
     if (!context) {
         // The values do not form a valid managed context (misconfiguration or a
         // lease that is not bounded); the native path stays closed.
-        setOnlineErrorCode(QStringLiteral("runtime_unconfigured"));
+        failOnline(QStringLiteral("runtime_unconfigured"), Kanade::KanadeSession::StopReason::ProtocolError);
         return;
     }
 
     auto native = std::make_shared<Kanade::ManagedNativeController>();
     QString why;
     if (!native->begin(*context, &why)) {
-        setOnlineErrorCode(why.isEmpty() ? QStringLiteral("runtime_unconfigured") : why);
+        failOnline(why.isEmpty() ? QStringLiteral("runtime_unconfigured") : why,
+                   Kanade::KanadeSession::StopReason::ProtocolError);
         return;
     }
     native->setHostDisplayName(QString());
@@ -2707,6 +2759,91 @@ void KanadeController::onLeaseTick()
 
 void KanadeController::onOnlineAuthorized()
 {
+    if (m_productRun) {
+        const QString runId = m_onlineRunId;
+        QTimer::singleShot(15000, this, [this, runId] {
+            if (m_onlineSession && m_onlineRunId == runId && !m_sidecar) {
+                failOnline(QStringLiteral("transport_endpoint_timeout"), Kanade::KanadeSession::StopReason::ProtocolError);
+            }
+        });
+        discoverTransportEndpoint(m_onlineRunId, Kanade::managedMonotonicNowMs() + 15000);
+    } else {
+        startAuthorizedSidecar();
+    }
+}
+
+void KanadeController::discoverTransportEndpoint(const QString& runId, qint64 deadline)
+{
+    using StopReason = Kanade::KanadeSession::StopReason;
+    if (!m_api || !m_onlineSession || m_onlineRunId != runId || !m_onlineSession->hasValidLease())
+        return;
+    if (Kanade::managedMonotonicNowMs() >= deadline) {
+        failOnline(QStringLiteral("transport_endpoint_timeout"), StopReason::ProtocolError);
+        return;
+    }
+    const QString path = QStringLiteral("/v1/sessions/") + m_onlineSession->sessionId() +
+                         QStringLiteral("/transport-endpoint");
+    m_api->get(path, [this, runId, deadline, path](const KanadeApi::Result& result) {
+        if (!m_onlineSession || m_onlineRunId != runId || !m_onlineSession->hasValidLease())
+            return;
+        const QJsonValue peerValue = result.body.value(QStringLiteral("peer"));
+        if (result.kind == KanadeApi::ErrorKind::None && peerValue.isNull()) {
+            QTimer::singleShot(750, this, [this, runId, deadline] { discoverTransportEndpoint(runId, deadline); });
+            return;
+        }
+        if (result.kind != KanadeApi::ErrorKind::None) {
+            failOnline(loginErrorForResult(result), StopReason::ProtocolError);
+            return;
+        }
+        const QJsonObject peer = peerValue.toObject();
+        const auto locked = m_onlineSession->lockedTarget();
+        const QString address = peer.value(QStringLiteral("address")).toString();
+        const quint32 ip = Kanade::privateTransportIPv4(address);
+        const int port = peer.value(QStringLiteral("port")).toInt();
+        const QByteArray key = peer.value(QStringLiteral("public_key")).toString().toLatin1();
+        const QString version = peer.value(QStringLiteral("host_app_version")).toString();
+        static const QRegularExpression appVersion(QStringLiteral("\\A[0-9]+\\.[0-9]+\\.[0-9]+\\.-?[0-9]+\\z"));
+        if (!ip || port < 1 || port > 65535 ||
+            Kanade::isForbiddenOuterPort(quint16(port)) || locked.discoverHostIdentity ||
+            peer.value(QStringLiteral("installation_id")).toString() != locked.hostInstallationId ||
+            peer.value(QStringLiteral("key_version")).toInt() != locked.hostKeyVersion ||
+            !Kanade::isCanonicalEd25519PublicKey(key) || version.size() > 32 ||
+            !appVersion.match(version).hasMatch() || Kanade::managedMonotonicNowMs() >= deadline) {
+            failOnline(QStringLiteral("transport_endpoint_invalid"), StopReason::ProtocolError);
+            return;
+        }
+        const QString local = Kanade::routedTransportSource(ip);
+        if (local.isEmpty()) {
+            failOnline(QStringLiteral("transport_route_unavailable"), StopReason::ProtocolError);
+            return;
+        }
+        const int localPort = QRandomGenerator::system()->bounded(49152, 65536);
+        m_runtime.hostInstallationId = locked.hostInstallationId;
+        m_runtime.hostKeyVersion = locked.hostKeyVersion;
+        m_runtime.hostPublicKey = key;
+        m_runtime.hostAppVersion = version;
+        m_runtime.peerQuic = {address, quint16(port)};
+        m_runtime.localQuic = {local, quint16(localPort)};
+        const QJsonObject body{{QStringLiteral("address"), local}, {QStringLiteral("port"), localPort}};
+        m_api->post(path, body, true, [this, runId, deadline, peer](const KanadeApi::Result& posted) {
+            if (!m_onlineSession || m_onlineRunId != runId || !m_onlineSession->hasValidLease())
+                return;
+            if (posted.kind != KanadeApi::ErrorKind::None) {
+                failOnline(loginErrorForResult(posted), StopReason::ProtocolError);
+                return;
+            }
+            if (Kanade::managedMonotonicNowMs() >= deadline ||
+                posted.body.value(QStringLiteral("peer")).toObject() != peer) {
+                failOnline(QStringLiteral("transport_endpoint_invalid"), StopReason::ProtocolError);
+                return;
+            }
+            startAuthorizedSidecar();
+        });
+    });
+}
+
+void KanadeController::startAuthorizedSidecar()
+{
     // "Kanade lease active" only.  The native ready gate stays closed until a
     // real sidecar `ready` frame plus a both_activated confirmation arrive.
     // The sidecar is launched HERE, not earlier: it must never run before the
@@ -2730,8 +2867,8 @@ void KanadeController::onOnlineAuthorized()
             plan.handshakeTimeoutMs = m_runtime.handshakeTimeoutMs;
             QString reason;
             if (!sidecar->configure(plan, &reason)) {
-                setOnlineErrorCode(reason.isEmpty() ? QStringLiteral("runtime_unconfigured")
-                                                   : reason);
+                failOnline(reason.isEmpty() ? QStringLiteral("runtime_unconfigured") : reason,
+                           Kanade::KanadeSession::StopReason::ProtocolError);
                 return;
             }
             // The native object is driven by the runtime's own verified frames:

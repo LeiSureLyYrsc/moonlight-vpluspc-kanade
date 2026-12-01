@@ -30,28 +30,33 @@ test('a failed browser launch reports an error without retrying', () => {
         { opened: ['https://kanade.example/'], error: true });
 });
 
-const consumeStart = qml.match(/^    function consumeRequestedStart\(\) \{[\s\S]*?^    \}/m)[0];
+const dialog = fs.readFileSync(path.join(__dirname, '../../app/gui/KanadeConnectionDialog.qml'), 'utf8');
+const connectTo = dialog.match(/^    function connectTo\(row, source\) \{[\s\S]*?^    \}/m)[0];
+const begin = dialog.match(/^    function begin\(\) \{[\s\S]*?^    \}/m)[0];
 
-function startRequests(grantId, hostId, allowed) {
+function startRequests(grantId, hostId, blocker) {
     const calls = [];
     const context = {
-        startRequestedGrantId: grantId, startRequestedHostId: hostId,
-        blockedGrantId: '', blockedHostId: '', updateRequestedStartBlocker() {},
-        KanadeController: {
-            canStartOnlineSessionForGrant: (...args) => { calls.push(['check', ...args]); return allowed; },
+        visible: false, opened: false, streaming: false, grantId: '', hostId: '',
+        hostName: '', returnFocus: null, localError: '', ownsAttempt: false,
+        pairRequested: false, appsRequested: false,
+        row: { grantId, hostId, name: 'Test device', address: 'unused.example' },
+        blockerText: code => code, scheduleAdvance() {},
+        open() { context.visible = true; },
+        controller: {
+            onlineStartBlocker: (...args) => { calls.push(['check', ...args]); return blocker; },
             startOnlineSessionForGrant: (...args) => { calls.push(['start', ...args]); },
         },
     };
-    vm.runInNewContext(consumeStart + '; consumeRequestedStart(); consumeRequestedStart()', context);
-    assert.equal(context.startRequestedGrantId, '');
-    assert.equal(context.startRequestedHostId, '');
-    return [calls, context.blockedGrantId, context.blockedHostId];
+    vm.runInNewContext([connectTo, begin, 'connectTo(row, null); connectTo(row, null)'].join('\n'), context);
+    return { calls, visible: context.visible, error: context.localError };
 }
 
-test('home connect intent is consumed once and requires both IDs and runtime approval', () => {
-    assert.deepEqual(startRequests('grant', '', true), [[], '', '']);
-    assert.deepEqual(startRequests('', '', true), [[], '', '']);
-    assert.deepEqual(startRequests('grant', 'host', false), [[['check', 'grant', 'host']], 'grant', 'host']);
-    assert.deepEqual(startRequests('grant', 'host', true),
-        [[['check', 'grant', 'host'], ['start', 'grant', 'host']], '', '']);
+test('shared connect rejects incomplete IDs, explains blockers and starts an exact grant once', () => {
+    assert.deepEqual(startRequests('grant', '', ''), { calls: [], visible: false, error: '' });
+    assert.deepEqual(startRequests('', 'host', ''), { calls: [], visible: false, error: '' });
+    assert.deepEqual(startRequests('grant', 'host', 'manifest_missing'),
+        { calls: [['check', 'grant', 'host']], visible: true, error: 'manifest_missing' });
+    assert.deepEqual(startRequests('grant', 'host', ''),
+        { calls: [['check', 'grant', 'host'], ['start', 'grant', 'host']], visible: true, error: '' });
 });

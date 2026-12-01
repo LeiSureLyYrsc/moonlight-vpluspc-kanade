@@ -211,21 +211,6 @@ CenteredGridView {
         selectAddressDialog.open()
     }
 
-    function openOnlineDevice(row) {
-        if (!KanadeController.authenticated)
-            return
-        // The controller checks that this exact grant/host pair still belongs to
-        // the authenticated snapshot. The destination checks again on activation.
-        if (KanadeController.canStartOnlineSessionForGrant(row.grantId, row.hostId)) {
-            stackView.push(Qt.resolvedUrl("KanadeDevices.qml"), {
-                startRequestedGrantId: row.grantId,
-                startRequestedHostId: row.hostId
-            })
-        } else {
-            stackView.push(Qt.resolvedUrl("KanadeDevices.qml"))
-        }
-    }
-
     header: Column {
         width: Math.max(0, pcGrid.width - pcGrid.leftMargin - pcGrid.rightMargin)
         spacing: Theme.spaceMd
@@ -255,16 +240,17 @@ CenteredGridView {
                 id: onlineCards
                 model: KanadeController.authenticated ? KanadeController.devices : []
 
-                delegate: HardButton {
+                delegate: KanadeConnectButton {
                     id: onlineCard
+                    required property var modelData
+                    objectName: "homeOnlineConnect"
+                    device: modelData
+                    connectionDialog: pcGrid.Window.window ? pcGrid.Window.window.onlineConnection : null
+                    primary: false
                     readonly property string deviceName: modelData.name || qsTr("Unnamed host")
-                    readonly property bool connectAvailable: KanadeController.authenticated &&
-                        KanadeController.onlineSupported && KanadeController.onlineState !== "closing" &&
-                        KanadeController.canStartOnlineSessionForGrant(modelData.grantId, modelData.hostId)
                     width: Math.min(parent.width, 300)
                     height: 68
-                    text: connectAvailable ? qsTr("Connect to %1").arg(deviceName)
-                                           : qsTr("View %1").arg(deviceName)
+                    text: qsTr("Connect to %1").arg(deviceName)
                     contentItem: Column {
                         spacing: Theme.spaceXs
                         Label {
@@ -277,14 +263,10 @@ CenteredGridView {
                         }
                         MicroLabel {
                             width: parent.width
-                            text: onlineCard.connectAvailable ? qsTr("Authorized · Connect")
-                                                              : qsTr("Authorized · View details")
+                            text: qsTr("Authorized · Connect")
                             elide: Text.ElideRight
                         }
                     }
-                    onClicked: pcGrid.openOnlineDevice(modelData)
-                    Keys.onReturnPressed: clicked()
-                    Keys.onEnterPressed: clicked()
                     Keys.onLeftPressed: nextItemInFocusChain(false).forceActiveFocus(Qt.TabFocusReason)
                     Keys.onRightPressed: nextItemInFocusChain(true).forceActiveFocus(Qt.TabFocusReason)
                     Keys.onUpPressed: nextItemInFocusChain(false).forceActiveFocus(Qt.TabFocusReason)

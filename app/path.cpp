@@ -12,6 +12,12 @@ QString Path::s_DumpDir;
 QString Path::s_BoxArtCacheDir;
 QString Path::s_QmlCacheDir;
 QString Path::s_PortableRootDir;
+QString Path::s_UserDataDir;
+
+QString Path::getUserDataDir()
+{
+    return s_UserDataDir;
+}
 
 QString Path::getLogDir()
 {
@@ -135,6 +141,7 @@ void Path::initialize(bool portable, const QString& portableRootDir)
         s_PortableRootDir = QDir(portableRootDir.isEmpty() ?
                                  QCoreApplication::applicationDirPath() :
                                  portableRootDir).absolutePath();
+        s_UserDataDir = s_PortableRootDir;
         s_LogDir = QDir(s_PortableRootDir).filePath("logs");
         s_DumpDir = QDir(s_PortableRootDir).filePath("dumps");
         s_BoxArtCacheDir = s_PortableRootDir + "/boxart";
@@ -147,6 +154,7 @@ void Path::initialize(bool portable, const QString& portableRootDir)
     else {
         s_PortableRootDir.clear();
         const QString appLocalDataDir = QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation);
+        s_UserDataDir = appLocalDataDir;
         const QString cacheDir = QStandardPaths::writableLocation(QStandardPaths::CacheLocation);
         const QString appStoragePath = appLocalDataDir.isEmpty()
                 ? QDir(QDir::tempPath()).filePath(QCoreApplication::applicationName())

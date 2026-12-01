@@ -11,6 +11,7 @@ import "theme"
 import "Brand.js" as Brand
 
 Item {
+    id: managedSegue
     property Session session
     property string appName
 
@@ -24,6 +25,7 @@ Item {
                                            qsTr("Starting %1...").arg(appName)
     property bool isResume : false
     property bool quitAfter : false
+    property var onlineFinished: null
 
     // 退出组合键提示随设置走：玩家改了组合键，提示不能还教默认那套。
     // 按键名按当前手柄风格显示（PS 显示 Options/Share/✕，Switch 显示 +/−），
@@ -116,7 +118,7 @@ Item {
         SdlGamepadKeyNavigation.enable()
 
         // Pop the StreamSegue off the stack if this is a GUI-based app launch
-        if (!quitAfter) {
+        if (!quitAfter && !onlineFinished) {
             stackView.pop()
         }
 
@@ -145,6 +147,15 @@ Item {
         // and keeps other libraries (like SDL_TTF) around until it is deleted.
         session = null
         gc()
+        if (onlineFinished) {
+            // Keep the path and the stack-owned segue alive through native
+            // cleanup. sessionFinished can fire before LiStopConnection().
+            onlineFinished()
+            Qt.callLater(function() {
+                if (stackView.currentItem === managedSegue)
+                    stackView.pop()
+            })
+        }
     }
 
     StackView.onDeactivating: {

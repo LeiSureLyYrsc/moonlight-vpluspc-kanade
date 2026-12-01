@@ -124,10 +124,13 @@ public:
     static bool platformSupported();
 
     // approvedRoot must be an absolute path inside the caller-approved tree
-    // (plan: approved D-drive tree only), on a fixed local volume and outside
-    // the Windows directory.  It is created on demand by save().  Any
+    // on a fixed local volume and outside the Windows directory. The default
+    // keeps the validation harness's non-system-volume constraint; only the
+    // application bootstrap opts in for its known user-data location.
+    // It is created on demand by save(). Any
     // junction/reparse point in the resolved path fails closed.
-    explicit IdentityStore(QString approvedRoot);
+    enum class RootPolicy { ValidationVolume, ApplicationData };
+    explicit IdentityStore(QString approvedRoot, RootPolicy policy = RootPolicy::ValidationVolume);
 
     // Full-result load.  *out is only modified when Ok is returned.
     LoadResult loadResult(const QUrl& origin, const QString& userId, InstallationIdentity& out);
@@ -148,6 +151,7 @@ public:
 
 private:
     QString m_approvedRoot;
+    RootPolicy m_rootPolicy;
 };
 
 #ifdef KANADE_IDENTITY_TEST_HOOKS

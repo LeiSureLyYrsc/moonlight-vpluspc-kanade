@@ -143,6 +143,7 @@ class KanadeController : public QObject
     Q_PROPERTY(QString onlineStopReason READ onlineStopReason NOTIFY onlineChanged)
     Q_PROPERTY(QString onlineErrorCode READ onlineErrorCode NOTIFY onlineChanged)
     Q_PROPERTY(QString onlineSessionId READ onlineSessionId NOTIFY onlineChanged)
+    Q_PROPERTY(QString onlineGrantId READ onlineGrantId NOTIFY onlineChanged)
     Q_PROPERTY(bool activationConfirmed READ activationConfirmed NOTIFY onlineChanged)
     Q_PROPERTY(bool onlineReady READ onlineReady NOTIFY onlineReadyChanged)
     Q_PROPERTY(bool leaseValid READ leaseValid NOTIFY onlineLeaseChanged)
@@ -167,7 +168,8 @@ public:
     // approvedRoot: absolute directory that may hold the DPAPI-sealed
     // installation identity.  Empty selects the product default (see
     // identityRoot()).  Tests inject a scratch directory.
-    explicit KanadeController(QString approvedRoot = QString(), QObject* parent = nullptr);
+    explicit KanadeController(QString approvedRoot = QString(), QObject* parent = nullptr,
+                              bool applicationData = false);
     ~KanadeController() override;
 
     bool supported() const { return m_supported; }
@@ -185,6 +187,7 @@ public:
     QString onlineStopReason() const;
     QString onlineErrorCode() const { return m_onlineErrorCode; }
     QString onlineSessionId() const;
+    QString onlineGrantId() const { return m_onlineGrantId; }
     bool activationConfirmed() const;
     bool onlineReady() const { return m_onlineReady; }
     bool leaseValid() const;
@@ -298,7 +301,7 @@ public:
                                          const QString& configFilePath,
                                          QString* reason = nullptr);
 
-    void initializeRuntimeDirectory(const QString& portableRoot, const QString& labConfig);
+    void initializeRuntimeDirectory(const QString& userDataRoot, const QString& labConfig);
     QString runtimeDirectory() const { return m_runtimeDirectory; }
     QUrl runtimeDirectoryUrl() const { return QUrl::fromLocalFile(m_runtimeDirectory); }
     QString runtimeConfigurationStatus() const { return m_runtimeConfigurationStatus; }
@@ -390,6 +393,9 @@ private:
     void pullOnlineState();
     void setOnlineErrorCode(const QString& code);
     void onOnlineAuthorized();
+    void discoverTransportEndpoint(const QString& runId, qint64 deadline);
+    void startAuthorizedSidecar();
+    bool productRuntimeAvailable() const;
     void onOnlineActivationConfirmed();
     void onSidecarChannel(const QByteArray& exporter);
     void onSidecarReady();
@@ -480,9 +486,11 @@ private:
     QUrl m_confirmedHttpOrigin;
     bool m_labRuntimeOverride = false;
     QString m_runtimeDirectory;
+    QString m_stateFile;
     QString m_runtimeConfigurationStatus = QStringLiteral("unsupported");
     void reloadRuntimeDirectory(const QString& labRoot = {}, const QString& labManifest = {});
     Kanade::ManagedRuntimeConfig m_runtime;
+    bool m_productRun = false;
     std::unique_ptr<Kanade::KanadeApiTransport> m_onlineTransport;
     std::unique_ptr<Kanade::KanadeSession> m_onlineSession;
     std::unique_ptr<Kanade::KanadeSidecar> m_sidecar;

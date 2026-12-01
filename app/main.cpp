@@ -1368,7 +1368,10 @@ int main(int argc, char *argv[])
                                                 kanadeLabConfig
 #endif
                                                ](QQmlEngine*, QJSEngine*) -> QObject* {
-                                                   auto* controller = new KanadeController();
+                                                   const QString userData = Path::getUserDataDir();
+                                                   auto* controller = new KanadeController(
+                                                       userData.isEmpty() ? QString() : QDir(userData).filePath(QStringLiteral("kanade-identity")),
+                                                       nullptr, true);
 #ifdef Q_OS_WIN32
                                                    QObject::connect(controller,
                                                        &KanadeController::sensitiveOperationStarted,
@@ -1376,7 +1379,7 @@ int main(int argc, char *argv[])
                                                            InterlockedExchange(&s_KanadeSensitiveProcess, 1);
                                                        }, Qt::DirectConnection);
                                                     controller->initializeRuntimeDirectory(
-                                                        Path::getPortableRootDir(), kanadeLabConfig);
+                                                        userData, kanadeLabConfig);
 #endif
                                                    return controller;
                                                });

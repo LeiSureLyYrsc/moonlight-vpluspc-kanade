@@ -38,9 +38,9 @@ class HomeDevicesTest(unittest.TestCase):
     def test_home_shares_account_snapshot_and_native_lan_stays_separate(self):
         home = read("gui/PcView.qml")
         self.assertIn("KanadeController.authenticated ? KanadeController.devices : []", home)
-        self.assertIn("canStartOnlineSessionForGrant(row.grantId, row.hostId)", home)
-        self.assertIn("startRequestedGrantId: row.grantId", home)
-        self.assertIn("startRequestedHostId: row.hostId", home)
+        self.assertIn('objectName: "homeOnlineConnect"', home)
+        self.assertIn("onlineConnection", home)
+        self.assertNotIn("KanadeDevices.qml", home)
         self.assertIn("model: computerModel", home)
         cards = home.split("id: onlineCards", 1)[1].split("model: computerModel", 1)[0]
         self.assertNotRegex(cards, re.compile(r"computerModel\.|ComputerManager\.addNewHost"))

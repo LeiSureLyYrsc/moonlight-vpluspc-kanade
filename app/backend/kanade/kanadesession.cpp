@@ -172,12 +172,15 @@ bool KanadeSession::setExpectedTarget(const ExpectedTarget& target)
         return false;
     }
     if (!ManagedEndpointContext::isCanonicalUuid4(target.hostId)
-        || !ManagedEndpointContext::isCanonicalUuid4(target.hostInstallationId)
-        || target.hostKeyVersion < 1 || target.hostKeyVersion > kKeyVersionMax
+        || (target.discoverHostIdentity
+            ? (!target.hostInstallationId.isEmpty() || target.hostKeyVersion != 0)
+            : (!ManagedEndpointContext::isCanonicalUuid4(target.hostInstallationId)
+                || target.hostKeyVersion < 1 || target.hostKeyVersion > kKeyVersionMax))
         || target.clientKeyVersion < 1 || target.clientKeyVersion > kKeyVersionMax) {
         return false;
     }
     m_target = target;
+    m_lockedTarget = target;
     return true;
 }
 
@@ -232,8 +235,9 @@ bool KanadeSession::configurationComplete() const
         && ManagedEndpointContext::isCanonicalUuid4(m_installationId)
         && (!m_accessToken.isEmpty() || m_transportProvidesCredentials)
         && ManagedEndpointContext::isCanonicalUuid4(m_target.hostId)
-        && ManagedEndpointContext::isCanonicalUuid4(m_target.hostInstallationId)
-        && m_target.hostKeyVersion >= 1 && m_target.clientKeyVersion >= 1;
+        && (m_target.discoverHostIdentity ? m_origin.startsWith(QStringLiteral("https://"))
+            : (ManagedEndpointContext::isCanonicalUuid4(m_target.hostInstallationId) && m_target.hostKeyVersion >= 1))
+        && m_target.clientKeyVersion >= 1;
 }
 
 void KanadeSession::setState(State state)
@@ -319,6 +323,7 @@ void KanadeSession::resetForStart(const QString& grantId)
     m_stoppedEmitted = false;
     m_grantId = grantId;
     m_sessionId.clear();
+    m_lockedTarget = m_target;
     m_leaseMonoDeadlineMs = -1;
     m_leaseWallDeadlineSecs = 0;
     m_offerMonoDeadlineMs = -1;
@@ -613,8 +618,9 @@ bool KanadeSession::snapshotInExpectedScope(const Snapshot& snapshot) const
     return snapshot.grantId == m_grantId
         && snapshot.clientInstallationId == m_installationId
         && snapshot.hostId == m_target.hostId
-        && snapshot.hostInstallationId == m_target.hostInstallationId
-        && snapshot.hostKeyVersion == m_target.hostKeyVersion
+        && (m_lockedTarget.discoverHostIdentity ||
+            (snapshot.hostInstallationId == m_lockedTarget.hostInstallationId
+             && snapshot.hostKeyVersion == m_lockedTarget.hostKeyVersion))
         && snapshot.clientKeyVersion == m_target.clientKeyVersion;
 }
 
@@ -686,6 +692,10 @@ bool KanadeSession::adoptCreatedSnapshot(const Snapshot& snapshot, qint64 server
     }
 
     m_sessionId = snapshot.id;
+    m_lockedTarget = m_target;
+    m_lockedTarget.hostInstallationId = snapshot.hostInstallationId;
+    m_lockedTarget.hostKeyVersion = snapshot.hostKeyVersion;
+    m_lockedTarget.discoverHostIdentity = false;
 
     if (snapshot.state == QStringLiteral("active")) {
         if (snapshot.leaseUntil <= serverTime) {
@@ -1139,8 +1149,8 @@ void KanadeSession::handleTicketReply(const InFlight& flight, const KanadeHttpRe
                                 .toHex());
     const QByteArray message =
         activationMessage(m_sessionId, QStringLiteral("client"), m_installationId,
-                          m_target.hostInstallationId, m_target.clientKeyVersion,
-                          m_target.hostKeyVersion, ticketSha256,
+                          m_lockedTarget.hostInstallationId, m_target.clientKeyVersion,
+                          m_lockedTarget.hostKeyVersion, ticketSha256,
                           QString::fromLatin1(m_activationBinding.toHex()));
     if (message.isEmpty()) {
         failTerminal(StopReason::ProtocolError);

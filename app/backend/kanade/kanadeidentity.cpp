@@ -621,8 +621,9 @@ QByteArray signDeviceToken(const QUrl& origin,
 // scope-bound entropy, so a blob copied to another scope can never be used.
 // --------------------------------------------------------------------------- //
 
-IdentityStore::IdentityStore(QString approvedRoot)
+IdentityStore::IdentityStore(QString approvedRoot, RootPolicy policy)
     : m_approvedRoot(std::move(approvedRoot))
+    , m_rootPolicy(policy)
 {
 }
 
@@ -1037,7 +1038,8 @@ bool hasCanonicalDrivePrefix(const QString& raw)
            (raw.at(2) == QLatin1Char('\\') || raw.at(2) == QLatin1Char('/'));
 }
 
-bool approvedLocalRoot(const QString& approvedRoot, QString& out)
+bool approvedLocalRoot(const QString& approvedRoot, QString& out,
+                       IdentityStore::RootPolicy policy = IdentityStore::RootPolicy::ValidationVolume)
 {
     if (approvedRoot.isEmpty() || !hasCanonicalDrivePrefix(approvedRoot) ||
         !QDir::isAbsolutePath(approvedRoot)) {
@@ -1062,8 +1064,9 @@ bool approvedLocalRoot(const QString& approvedRoot, QString& out)
     // Query the drive mount point, not the store directory (which may not
     // exist yet). The store path is checked separately below and while pinned.
     const QString candidateGuid = volumeGuid(volume);
-    if (systemGuid.isEmpty() || candidateGuid.isEmpty() || systemGuid == candidateGuid) {
-        return false; // never the volume that hosts Windows
+    if (systemGuid.isEmpty() || candidateGuid.isEmpty() ||
+        (policy == IdentityStore::RootPolicy::ValidationVolume && systemGuid == candidateGuid)) {
+        return false;
     }
 
     wchar_t windowsDirectory[MAX_PATH] = {};
@@ -1235,10 +1238,10 @@ struct PinnedDirectory {
 // one store operation; every component stays pinned until destruction.
 class PinnedChain {
 public:
-    RootState open(const QString& approvedRoot, bool createIfMissing)
+    RootState open(const QString& approvedRoot, bool createIfMissing, IdentityStore::RootPolicy policy)
     {
         QString absolute;
-        if (!approvedLocalRoot(approvedRoot, absolute)) {
+        if (!approvedLocalRoot(approvedRoot, absolute, policy)) {
             return RootState::Rejected;
         }
         if (pathContainsReparsePoint(absolute)) {
@@ -1835,7 +1838,7 @@ IdentityStore::LoadResult IdentityStore::loadResult(const QUrl& origin, const QS
     // DACL is a failure, NOT "missing": treating it as missing could cause a new
     // identity to be generated over tampered or readable storage.
     PinnedChain chain;
-    switch (chain.open(m_approvedRoot, /*createIfMissing=*/false)) {
+    switch (chain.open(m_approvedRoot, /*createIfMissing=*/false, m_rootPolicy)) {
     case RootState::Missing:
         return LoadResult::NotFound;
     case RootState::Rejected:
@@ -1947,7 +1950,7 @@ bool IdentityStore::save(const QUrl& origin, const QString& userId,
     }
 
     PinnedChain chain;
-    if (chain.open(m_approvedRoot, /*createIfMissing=*/true) != RootState::Ok) {
+    if (chain.open(m_approvedRoot, /*createIfMissing=*/true, m_rootPolicy) != RootState::Ok) {
         OPENSSL_cleanse(seed.data(), static_cast<size_t>(seed.size()));
         return false;
     }
@@ -1988,7 +1991,7 @@ bool IdentityStore::forget(const QUrl& origin, const QString& userId)
     }
 
     PinnedChain chain;
-    switch (chain.open(m_approvedRoot, /*createIfMissing=*/false)) {
+    switch (chain.open(m_approvedRoot, /*createIfMissing=*/false, m_rootPolicy)) {
     case RootState::Missing:
         return true; // nothing stored
     case RootState::Rejected:

@@ -49,8 +49,8 @@ TestCase {
     function test_compiledChinese() {
         compare(qsTranslate("KanadeDevices", "Online devices"), "在线设备")
         var endpoint = "http://example.test:8080"
-        compare(qsTranslate("KanadeDevices", "Sign in over unencrypted HTTP?\n\n%1\n\nSomeone on the network could intercept your password and session token. Use HTTPS if possible.").arg(endpoint),
-                "要通过未加密的 HTTP 登录吗？\n\n" + endpoint + "\n\n网络中的其他人可能会截获你的密码和会话令牌。请尽量使用 HTTPS。")
+        compare(qsTranslate("KanadeDevices", "Sign in over unencrypted HTTP?\n\n%1\n\nSomeone on the network could intercept your authorization or session token. Use HTTPS if possible.").arg(endpoint),
+                "要通过未加密的 HTTP 登录吗？\n\n" + endpoint + "\n\n网络中的其他人可能会截获你的授权或会话令牌。请尽量使用 HTTPS。")
         compare(qsTranslate("KanadeDevices", "Online sessions do not send microphone audio. Your LAN microphone setting stays unchanged."),
                 "在线会话不传输麦克风声音，不影响局域网的麦克风设置。")
         compare(qsTranslate("SettingsView", "Settings"), "设置")
@@ -60,6 +60,22 @@ TestCase {
         compare(qsTranslate("AboutSettingsPage", "About"), "关于")
         verify(qsTranslate("OverlayMenuPanel", "Connected — select to release") !== "Connected — select to release")
         verify(qsTranslate("StylusReplayTest", "Stylus replay stopped.") !== "Stylus replay stopped.")
+        checkOnlineTransportChinese()
+    }
+
+    function checkOnlineTransportChinese() {
+        compare(qsTranslate("KanadeDevices", "Account overview"), "账号概览")
+        compare(qsTranslate("KanadeConnectButton", "Connect"), "连接")
+        compare(qsTranslate("KanadeConnectionDialog", "Automatic online connections require an HTTPS Kanade address. Sign in again using HTTPS; a private network alone does not replace HTTPS."),
+                "自动在线连接需要 HTTPS 格式的 Kanade 地址。请使用 HTTPS 重新登录；仅使用私有网络不能代替 HTTPS。")
+        compare(qsTranslate("KanadeConnectionDialog", "Sunshine did not publish its online address in time. Check that Sunshine and online mode are running on the host, then try again."),
+                "Sunshine 未能及时发布在线地址。请确认主机上的 Sunshine 和在线模式正在运行，然后重试。")
+        compare(qsTranslate("KanadeConnectionDialog", "Moonlight could not verify the host’s online address. Update Moonlight and Sunshine, then try again."),
+                "Moonlight 无法验证主机的在线地址。请更新 Moonlight 和 Sunshine 后重试。")
+        compare(qsTranslate("KanadeConnectionDialog", "Moonlight could not find a route to the host. Put both devices on the same LAN or on a reachable private overlay network, then try again."),
+                "Moonlight 找不到到达主机的路由。请让两台设备加入同一局域网，或加入彼此可达的私有虚拟网络，然后重试。")
+        compare(qsTranslate("KanadeConnectionDialog", "The online transport is missing. Repair this Moonlight installation and try again."),
+                "缺少在线传输组件。请修复 Moonlight 安装后重试。")
     }
 
     function test_titlesFit_data() {
